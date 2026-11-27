@@ -1,5 +1,5 @@
 services:
-  patchmon-netbox:
+  patchmon-sync-manager:
     build: .
     restart: unless-stopped
     ports:

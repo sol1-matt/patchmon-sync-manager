@@ -1,4 +1,4 @@
-# patchmon-netbox configuration
+# patchmon-sync-manager configuration
 # Secrets may instead be supplied via env vars:
 #   PATCHMON_URL PATCHMON_TOKEN_KEY PATCHMON_TOKEN_SECRET NETBOX_URL NETBOX_TOKEN WEBHOOK_SIGNING_SECRET
 

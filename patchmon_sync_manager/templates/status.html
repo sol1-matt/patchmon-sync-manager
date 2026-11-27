@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="60">
-<title>PatchMon → NetBox</title>
+<title>PatchMon Sync Manager</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#667085; --line:#e4e7ec;
           --ok:#12805c; --okbg:#e6f4ee; --bad:#b42318; --badbg:#fdecea; --warn:#9a6700; --warnbg:#fff4d6; }
@@ -41,7 +41,7 @@
 {% set c = d.connectivity %}{% set s = d.stats %}{% set r = d.report %}
 <header>
   <div>
-    <h1>PatchMon → NetBox</h1>
+    <h1>PatchMon Sync Manager</h1>
     <div class="muted">Up {{ (s.uptime_seconds // 86400) }}d {{ (s.uptime_seconds % 86400) // 3600 }}h {{ (s.uptime_seconds % 3600) // 60 }}m
       · checks at {{ c.checked }}{% if d.dry_run %} · <span class="pill warn">DRY RUN</span>{% endif %}</div>
   </div>

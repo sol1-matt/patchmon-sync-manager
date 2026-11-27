@@ -1,11 +1,11 @@
 import asyncio
 from types import SimpleNamespace
 
-from patchmon_netbox.config import Config
-from patchmon_netbox.netbox import Target
-from patchmon_netbox.state import State
-from patchmon_netbox.stats import Stats
-from patchmon_netbox.webhook import WebhookProcessor
+from patchmon_sync_manager.config import Config
+from patchmon_sync_manager.netbox import Target
+from patchmon_sync_manager.state import State
+from patchmon_sync_manager.stats import Stats
+from patchmon_sync_manager.webhook import WebhookProcessor
 
 
 class FakePM:

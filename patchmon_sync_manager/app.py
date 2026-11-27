@@ -98,7 +98,7 @@ def create_app(cfg: Config) -> FastAPI:
         stats.save()
         pm.close()
 
-    app = FastAPI(title="patchmon-netbox", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="patchmon-sync-manager", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.stats, app.state.syncer, app.state.processor = stats, syncer, processor
 
     security = HTTPBasic(auto_error=False)

@@ -4,8 +4,8 @@ import json
 
 from fastapi.testclient import TestClient
 
-from patchmon_netbox.app import create_app
-from patchmon_netbox.config import Config
+from patchmon_sync_manager.app import create_app
+from patchmon_sync_manager.config import Config
 
 
 def make_client(tmp_path, **extra):

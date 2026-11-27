@@ -1,4 +1,4 @@
-"""Entrypoint: python -m patchmon_netbox -c config.yaml"""
+"""Entrypoint: python -m patchmon_sync_manager -c config.yaml"""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ from .config import load_config
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="PatchMon -> NetBox webhook listener and sync service")
-    parser.add_argument("-c", "--config", default=os.environ.get("PATCHMON_NETBOX_CONFIG", "config.yaml"))
+    parser.add_argument("-c", "--config", default=os.environ.get("PATCHMON_SYNC_MANAGER_CONFIG", "config.yaml"))
     parser.add_argument("--log-level", default=os.environ.get("LOG_LEVEL", "INFO"))
     args = parser.parse_args()
 

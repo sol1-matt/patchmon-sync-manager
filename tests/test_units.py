@@ -2,14 +2,14 @@ import hashlib
 import hmac
 from types import SimpleNamespace
 
-from patchmon_netbox.config import PlatformMapEntry, ServiceMapEntry, VirtualDiskConfig
-from patchmon_netbox.matching import match_host
-from patchmon_netbox.netbox import Target
-from patchmon_netbox.sync.disks import parse_size_mb, wanted_disks
-from patchmon_netbox.sync.interfaces import usable_addresses
-from patchmon_netbox.sync.platform import resolve_platform
-from patchmon_netbox.sync.services import wanted_templates
-from patchmon_netbox.webhook import compose_journal, diff_updated, verify_signature
+from patchmon_sync_manager.config import PlatformMapEntry, ServiceMapEntry, VirtualDiskConfig
+from patchmon_sync_manager.matching import match_host
+from patchmon_sync_manager.netbox import Target
+from patchmon_sync_manager.sync.disks import parse_size_mb, wanted_disks
+from patchmon_sync_manager.sync.interfaces import usable_addresses
+from patchmon_sync_manager.sync.platform import resolve_platform
+from patchmon_sync_manager.sync.services import wanted_templates
+from patchmon_sync_manager.webhook import compose_journal, diff_updated, verify_signature
 
 
 def sign(secret, body):

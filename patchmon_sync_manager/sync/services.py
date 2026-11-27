@@ -54,7 +54,7 @@ def sync_services(
             "name": tmpl.name,
             "protocol": tmpl.protocol.value if hasattr(tmpl.protocol, "value") else tmpl.protocol,
             "ports": list(tmpl.ports),
-            "description": f"Detected by patchmon-netbox (packages: {', '.join(pkgs)})"[:200],
+            "description": f"Detected by patchmon-sync-manager (packages: {', '.join(pkgs)})"[:200],
             **_parent_payload(nb, target),
         }
         nb.write("service", "create", f"{target.label} {name}", lambda payload=payload: nb.api.ipam.services.create(**payload))

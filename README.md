@@ -1,4 +1,4 @@
-# patchmon-netbox
+# patchmon-sync-manager
 
 A small service that connects [PatchMon](https://patchmon.net) to NetBox.
 
@@ -39,7 +39,7 @@ Every sync refreshes the snapshot. Route **`patch_run_started`** to this service
 cp config.example.yaml config.yaml   # edit; start with sync.dry_run: true
 docker compose up -d --build
 # or
-python3 -m venv .venv && .venv/bin/pip install . && .venv/bin/patchmon-netbox -c config.yaml
+python3 -m venv .venv && .venv/bin/pip install . && .venv/bin/patchmon-sync-manager -c config.yaml
 ```
 
 ## Endpoints

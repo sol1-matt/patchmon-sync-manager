@@ -47,7 +47,7 @@ def sync_disks(nb: NetBox, target: Target, system: dict, cfg: VirtualDiskConfig)
                 "virtual_disk", "create", f"{target.label} {name} {size}MB",
                 lambda name=name, size=size: nb.api.virtualization.virtual_disks.create(
                     virtual_machine=target.obj.id, name=name, size=size,
-                    description="Managed by patchmon-netbox",
+                    description="Managed by patchmon-sync-manager",
                 ),
             )
         elif disk.size != size:

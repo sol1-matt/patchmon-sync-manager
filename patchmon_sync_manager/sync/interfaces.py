@@ -10,7 +10,7 @@ from ..netbox import NetBox, Target
 
 log = logging.getLogger(__name__)
 
-DESCRIPTION = "Managed by patchmon-netbox"
+DESCRIPTION = "Managed by patchmon-sync-manager"
 # PatchMon agent interface types -> NetBox dcim interface types (devices only; VM interfaces have no type).
 DEVICE_IFACE_TYPES = {"ethernet": "other", "wifi": "other-wireless", "bridge": "bridge"}
 
