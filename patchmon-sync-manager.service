@@ -1,0 +1,16 @@
+[Unit]
+Description=PatchMon Sync Manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=patchmon-sync
+StateDirectory=patchmon-sync-manager
+WorkingDirectory=/var/lib/patchmon-sync-manager
+ExecStart=/opt/patchmon-sync-manager/.venv/bin/patchmon-sync-manager -c /etc/patchmon-sync-manager/config.yaml
+# Optional secrets as KEY=value (NETBOX_TOKEN, PATCHMON_TOKEN_SECRET, WEBHOOK_SIGNING_SECRET)
+EnvironmentFile=-/etc/patchmon-sync-manager/env
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

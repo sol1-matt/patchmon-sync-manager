@@ -35,11 +35,37 @@ Every sync refreshes the snapshot. Route **`patch_run_started`** to this service
 - **Platforms and service templates:** the ones named in `platform_map` and `service_map` must already exist. The service warns at startup about any that are missing.
 
 ## Running
+Copy the example config, then edit it. Keep `sync.dry_run: true` for the first run.
 ```bash
-cp config.example.yaml config.yaml   # edit; start with sync.dry_run: true
+cp config.example.yaml config.yaml
+```
+
+The service listens on port 8080 by default (change it with `listen.port`).
+- Status page: `http://<host>:8080/`
+- Point PatchMon's webhook destination at `http://<host>:8080/webhook`.
+
+### With Docker
+```bash
 docker compose up -d --build
-# or
-python3 -m venv .venv && .venv/bin/pip install . && .venv/bin/patchmon-sync-manager -c config.yaml
+```
+
+### Running without Docker
+This needs Python 3.11 or newer.
+```bash
+python3 -m venv .venv && .venv/bin/pip install .
+.venv/bin/patchmon-sync-manager -c config.yaml
+```
+`state_dir` is relative to the directory the service is started from.
+
+To run it as a systemd service, use [`patchmon-sync-manager.service`](patchmon-sync-manager.service). It expects:
+- the install at `/opt/patchmon-sync-manager`
+- the config at `/etc/patchmon-sync-manager/config.yaml`
+- a `patchmon-sync` user
+
+State is kept in `/var/lib/patchmon-sync-manager`. Adjust these to suit, then:
+```bash
+sudo cp patchmon-sync-manager.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now patchmon-sync-manager
 ```
 
 ## Endpoints
