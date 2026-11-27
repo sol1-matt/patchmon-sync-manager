@@ -1,0 +1,108 @@
+"""Configuration loading: YAML file plus environment overrides for secrets."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field
+
+
+class ListenConfig(BaseModel):
+    host: str = "0.0.0.0"
+    port: int = 8080
+
+
+class PatchMonConfig(BaseModel):
+    url: str
+    token_key: str
+    token_secret: str = ""
+    verify_ssl: bool = True
+    timeout: float = 30.0
+
+
+class NetBoxConfig(BaseModel):
+    url: str
+    token: str = ""
+    verify_ssl: bool = True
+
+
+class WebhookConfig(BaseModel):
+    signing_secret: str = ""
+    post_run_delay: int = 120
+    enrol_sync_delay: int = 300
+
+
+class BasicAuth(BaseModel):
+    username: str
+    password: str
+
+
+class StatusConfig(BaseModel):
+    check_ttl: int = 60
+    basic_auth: BasicAuth | None = None
+
+
+class SyncToggles(BaseModel):
+    dry_run: bool = False
+    platform: bool = True
+    resources: bool = True
+    virtual_disks: bool = False
+    interfaces: bool = True
+    services: bool = True
+
+
+class VirtualDiskConfig(BaseModel):
+    ignore_mountpoints: list[str] = Field(default_factory=lambda: ["/boot*"])
+    remove_stale: bool = False
+
+
+class InterfaceConfig(BaseModel):
+    ignore: list[str] = Field(
+        default_factory=lambda: ["lo", "docker*", "br-*", "veth*", "virbr*", "cali*", "flannel*", "cni*"]
+    )
+
+
+class PlatformMapEntry(BaseModel):
+    os_type: str = "*"
+    os_version: str = "*"
+    platform: str  # NetBox platform slug
+
+
+class ServiceMapEntry(BaseModel):
+    service_template: str  # NetBox service template name
+    packages: list[str]
+
+
+class Config(BaseModel):
+    listen: ListenConfig = Field(default_factory=ListenConfig)
+    patchmon: PatchMonConfig
+    netbox: NetBoxConfig
+    webhook: WebhookConfig = Field(default_factory=WebhookConfig)
+    status: StatusConfig = Field(default_factory=StatusConfig)
+    state_dir: str = "state"
+    sync_interval: int = 3600
+    last_patched_field: str = "last_patched"
+    sync: SyncToggles = Field(default_factory=SyncToggles)
+    virtual_disks: VirtualDiskConfig = Field(default_factory=VirtualDiskConfig)
+    interfaces: InterfaceConfig = Field(default_factory=InterfaceConfig)
+    platform_map: list[PlatformMapEntry] = Field(default_factory=list)
+    service_map: list[ServiceMapEntry] = Field(default_factory=list)
+
+
+ENV_OVERRIDES = {
+    "PATCHMON_URL": ("patchmon", "url"),
+    "PATCHMON_TOKEN_KEY": ("patchmon", "token_key"),
+    "PATCHMON_TOKEN_SECRET": ("patchmon", "token_secret"),
+    "NETBOX_URL": ("netbox", "url"),
+    "NETBOX_TOKEN": ("netbox", "token"),
+    "WEBHOOK_SIGNING_SECRET": ("webhook", "signing_secret"),
+}
+
+
+def load_config(path: str | os.PathLike) -> Config:
+    raw = yaml.safe_load(Path(path).read_text()) or {}
+    for env, (section, key) in ENV_OVERRIDES.items():
+        if os.environ.get(env):
+            raw.setdefault(section, {})[key] = os.environ[env]
+    return Config.model_validate(raw)

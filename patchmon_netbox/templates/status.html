@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>PatchMon → NetBox</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#667085; --line:#e4e7ec;
+          --ok:#12805c; --okbg:#e6f4ee; --bad:#b42318; --badbg:#fdecea; --warn:#9a6700; --warnbg:#fff4d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111418; --card:#1a1e24; --fg:#e6e8eb; --muted:#98a2b3; --line:#2b313a;
+            --ok:#4ade80; --okbg:#12261b; --bad:#f87171; --badbg:#2d1414; --warn:#facc15; --warnbg:#2a2410; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; margin-bottom:20px; }
+  h1 { font-size:20px; margin:0; } h2 { font-size:15px; margin:0 0 12px; }
+  .muted { color:var(--muted); }
+  .grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .grid .card { margin-bottom:0; }
+  .big { font-size:28px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:12px; }
+  .ok { color:var(--ok); background:var(--okbg); } .bad { color:var(--bad); background:var(--badbg); }
+  .warn { color:var(--warn); background:var(--warnbg); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  .scroll { overflow-x:auto; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 16px; margin:0; }
+  dt { color:var(--muted); } dd { margin:0; font-variant-numeric:tabular-nums; }
+  button { font:inherit; padding:6px 14px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+  a { color:inherit; }
+  code { font-size:12px; }
+</style>
+</head>
+<body>
+<main>
+{% set c = d.connectivity %}{% set s = d.stats %}{% set r = d.report %}
+<header>
+  <div>
+    <h1>PatchMon → NetBox</h1>
+    <div class="muted">Up {{ (s.uptime_seconds // 86400) }}d {{ (s.uptime_seconds % 86400) // 3600 }}h {{ (s.uptime_seconds % 3600) // 60 }}m
+      · checks at {{ c.checked }}{% if d.dry_run %} · <span class="pill warn">DRY RUN</span>{% endif %}</div>
+  </div>
+  <div style="display:flex; gap:8px">
+    <a href="/?refresh=true"><button type="button">Re-check</button></a>
+    <form method="post" action="/sync"><button type="submit">Run sync now</button></form>
+  </div>
+</header>
+
+<div class="grid">
+  <div class="card">
+    <h2>NetBox</h2>
+    {% if c.netbox.ok %}<span class="pill ok">Connected</span>{% else %}<span class="pill bad">Unreachable</span>{% endif %}
+    <p class="muted">{% if c.netbox.ok %}Version {{ c.netbox.version }} · {{ c.netbox.latency_ms }} ms{% else %}{{ c.netbox.error }}{% endif %}</p>
+  </div>
+  <div class="card">
+    <h2>PatchMon</h2>
+    {% if c.patchmon.ok %}<span class="pill ok">Connected</span>{% else %}<span class="pill bad">Unreachable</span>{% endif %}
+    <p class="muted">{% if c.patchmon.ok %}{{ c.patchmon.latency_ms }} ms{% else %}{{ c.patchmon.error }}{% endif %}</p>
+  </div>
+  <div class="card">
+    <h2>PatchMon hosts</h2>
+    <div class="big">{{ c.patchmon.host_count if c.patchmon.ok else (r.counts.total or '–') }}</div>
+    <div class="muted">{{ r.counts.matched or 0 }} matched · {{ r.counts.unmatched or 0 }} unmatched ·
+      {{ r.counts.name_mismatch or 0 }} name mismatch{% if r.counts.errors %} · {{ r.counts.errors }} errors{% endif %}</div>
+  </div>
+  <div class="card">
+    <h2>Sync</h2>
+    <dl>
+      <dt>Last</dt><dd>{{ s.last_sync.time if s.last_sync else 'never' }}{% if s.last_sync %} ({{ s.last_sync.duration_seconds }}s){% endif %}</dd>
+      <dt>Next</dt><dd>{{ s.next_sync or 'after current run' }}</dd>
+      <dt>Interval</dt><dd>{{ d.sync_interval }}s</dd>
+      {% if s.pending_enrol_syncs %}<dt>Enrol queue</dt><dd>{{ s.pending_enrol_syncs | join(', ') }}</dd>{% endif %}
+    </dl>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Activity</h2>
+    {% if s.counters %}
+    <dl>{% for k, v in s.counters.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+    {% else %}<p class="muted">No activity yet.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>NetBox changes</h2>
+    {% if s.netbox_changes %}
+    <dl>{% for k, v in s.netbox_changes.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+    {% else %}<p class="muted">No changes written yet.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>Unmatched hosts {% if r.generated %}<span class="muted" style="font-weight:400">· report {{ r.generated }}</span>{% endif %}</h2>
+  {% if r.unmatched %}
+  <div class="scroll"><table>
+    <thead><tr><th>Status</th><th>PatchMon friendly name</th><th>Hostname</th><th>IP</th><th>NetBox object with this IP</th></tr></thead>
+    <tbody>
+    {% for h in r.unmatched %}
+      <tr>
+        <td>{% if h.status == 'name_mismatch' %}<span class="pill warn">name mismatch</span>{% elif h.status == 'error' %}<span class="pill bad">error</span>{% else %}<span class="pill bad">unmatched</span>{% endif %}</td>
+        <td>{{ h.friendly_name }}</td><td>{{ h.hostname }}</td><td>{{ h.ip }}</td>
+        <td>{% if h.netbox_candidate %}{% if h.netbox_candidate_url %}<a href="{{ h.netbox_candidate_url }}">{{ h.netbox_candidate }}</a>{% else %}{{ h.netbox_candidate }}{% endif %} <span class="muted">({{ h.netbox_candidate_type }})</span>{% elif h.error %}<span class="muted">{{ h.error }}</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted">Every PatchMon host matched a NetBox object.</p>{% endif %}
+</div>
+
+{% if r.issues %}
+<div class="card">
+  <h2>Sync issues</h2>
+  <ul>{% for i in r.issues %}<li>{{ i }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Recent events</h2>
+  {% if s.recent %}
+  <div class="scroll"><table>
+    <thead><tr><th>Time (UTC)</th><th>Kind</th><th>Result</th><th>Summary</th></tr></thead>
+    <tbody>
+    {% for e in s.recent %}
+      <tr><td><code>{{ e.time }}</code></td><td>{{ e.kind }}</td>
+        <td>{% if e.ok %}<span class="pill ok">ok</span>{% else %}<span class="pill bad">error</span>{% endif %}</td>
+        <td>{{ e.summary }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted">No events yet.</p>{% endif %}
+</div>
+</main>
+</body>
+</html>

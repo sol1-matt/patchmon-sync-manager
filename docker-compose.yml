@@ -1,0 +1,15 @@
+services:
+  patchmon-netbox:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./state:/app/state
+    environment:
+      LOG_LEVEL: INFO
+      # Optional secret overrides:
+      # PATCHMON_TOKEN_SECRET: ...
+      # NETBOX_TOKEN: ...
+      # WEBHOOK_SIGNING_SECRET: ...

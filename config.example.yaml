@@ -1,0 +1,80 @@
+# patchmon-netbox configuration
+# Secrets may instead be supplied via env vars:
+#   PATCHMON_URL PATCHMON_TOKEN_KEY PATCHMON_TOKEN_SECRET NETBOX_URL NETBOX_TOKEN WEBHOOK_SIGNING_SECRET
+
+listen:
+  host: 0.0.0.0
+  port: 8080
+
+patchmon:
+  url: https://patchmon.example.com
+  # Settings -> Integrations -> API credentials, scope host:get
+  token_key: patchmon_ae_xxxxxxxx
+  token_secret: ""
+  verify_ssl: true
+
+netbox:
+  url: https://netbox.example.com
+  # Needs write access to: virtualization, dcim (interfaces, mac addresses), ipam (ip addresses, services),
+  # extras (journal entries, custom fields)
+  token: ""
+  verify_ssl: true
+
+webhook:
+  # Must match the signing secret on the PatchMon webhook destination (X-PatchMon-Signature)
+  signing_secret: ""
+  # Seconds to wait after patch_run_completed before re-reading pending packages (patch_all runs)
+  post_run_delay: 120
+  # Seconds to wait after host_enrolled before syncing the host (gives the agent time to report)
+  enrol_sync_delay: 300
+
+status:
+  check_ttl: 60            # cache connectivity checks on the status page
+  # basic_auth:            # protects /, /status, /report and /sync (not /webhook or /health)
+  #   username: admin
+  #   password: change-me
+
+state_dir: state           # pending-package snapshots, last report, persisted stats
+sync_interval: 3600        # seconds between full syncs
+last_patched_field: last_patched   # datetime custom field; created automatically if missing
+
+sync:
+  dry_run: false           # log intended NetBox changes without writing them
+  platform: true
+  resources: true          # vCPUs + memory, VMs only
+  virtual_disks: false     # agent reports partitions, not disks - enable if that suits you
+  interfaces: true         # interfaces, MAC addresses and IP addresses
+  services: true
+
+virtual_disks:
+  ignore_mountpoints: ["/boot*"]
+  remove_stale: false      # delete mountpoint-named disks no longer reported
+
+interfaces:
+  ignore: ["lo", "docker*", "br-*", "veth*", "virbr*", "cali*", "flannel*", "cni*"]
+
+# First match wins. Globs are case-insensitive. Platforms must already exist in NetBox (by slug).
+platform_map:
+  - os_type: "Debian*"
+    os_version: "13*"
+    platform: debian-13
+  - os_type: "Debian*"
+    os_version: "12*"
+    platform: debian-12
+  - os_type: "Ubuntu*"
+    os_version: "24.04*"
+    platform: ubuntu-24-04
+
+# Service templates must already exist in NetBox (by name). A service is created when any installed
+# package matches; it is removed when none match any more. Services not named here are never touched.
+service_map:
+  - service_template: Apache2
+    packages: ["apache2", "apache2-*"]
+  - service_template: Nginx
+    packages: ["nginx", "nginx-*"]
+  - service_template: PostgreSQL
+    packages: ["postgresql-[0-9]*"]
+  - service_template: RDP
+    packages: ["xrdp"]
+  - service_template: SMTP
+    packages: ["exim4-daemon-*", "postfix"]
