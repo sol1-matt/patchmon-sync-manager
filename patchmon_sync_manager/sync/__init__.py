@@ -27,6 +27,10 @@ class Syncer:
         self._lock = threading.Lock()  # one sync (full or single host) at a time
         self._stop = threading.Event()
 
+    @property
+    def running(self) -> bool:
+        return self._lock.locked()
+
     def stop(self) -> None:
         """Ask a running sync to finish its current host and stop (server shutdown)."""
         self._stop.set()

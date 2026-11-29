@@ -48,7 +48,8 @@ def test_status_page_renders_when_backends_down(tmp_path):
     assert "Unreachable" in r.text
     data = client.get("/status").json()
     assert data["connectivity"]["netbox"]["ok"] is False
-    assert client.get("/health").json() == {"status": "ok"}
+    h = client.get("/health").json()
+    assert h["status"] == "ok" and h["sync_running"] is False and "last_sync" in h and "counters" in h
 
 
 def test_status_basic_auth(tmp_path):

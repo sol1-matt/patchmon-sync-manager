@@ -30,7 +30,7 @@ webhook:
 
 status:
   check_ttl: 60            # cache connectivity checks on the status page
-  # basic_auth:            # protects /, /status, /report and /sync (not /webhook or /health)
+  # basic_auth:            # protects /, /status, /report, /log and /sync (not /webhook or /health)
   #   username: admin
   #   password: change-me
 

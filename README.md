@@ -68,6 +68,99 @@ sudo cp patchmon-sync-manager.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now patchmon-sync-manager
 ```
 
+## Configuration
+The config is a YAML file (`-c/--config`, default `config.yaml`, or env `PATCHMON_SYNC_MANAGER_CONFIG`). [`config.example.yaml`](config.example.yaml) has every option. Only `patchmon.url`, `patchmon.token_key` and `netbox.url` are required; everything else has the default shown. Unknown keys are ignored, so check spelling.
+
+Secrets can come from environment variables instead of the file. These override the file: `PATCHMON_URL`, `PATCHMON_TOKEN_KEY`, `PATCHMON_TOKEN_SECRET`, `NETBOX_URL`, `NETBOX_TOKEN`, `WEBHOOK_SIGNING_SECRET`.
+
+**`listen`**
+| Option | Default | Description |
+|---|---|---|
+| `host` | `0.0.0.0` | Address to listen on. |
+| `port` | `8080` | Port to listen on. |
+
+**`patchmon`**
+| Option | Default | Description |
+|---|---|---|
+| `url` | required | PatchMon base URL. |
+| `token_key` | required | API credential key (Settings → Integrations → API credentials, scope `host:get`). |
+| `token_secret` | `""` | API credential secret. |
+| `verify_ssl` | `true` | Verify PatchMon's TLS certificate. |
+| `timeout` | `30` | Request timeout in seconds. |
+
+**`netbox`**
+| Option | Default | Description |
+|---|---|---|
+| `url` | required | NetBox base URL. |
+| `token` | `""` | API token with write access (see [NetBox requirements](#netbox-requirements)). |
+| `verify_ssl` | `true` | Verify NetBox's TLS certificate. |
+
+**`webhook`**
+| Option | Default | Description |
+|---|---|---|
+| `signing_secret` | `""` | Must match the signing secret on the PatchMon webhook destination. Each request's `X-PatchMon-Signature` (HMAC-SHA256 of the body) is checked. Empty = **no check**, any webhook is accepted. |
+| `post_run_delay` | `120` | Seconds to wait after `patch_run_completed` (`patch_all` runs) before re-reading pending packages to work out what was updated. |
+| `enrol_sync_delay` | `300` | Seconds to wait after `host_enrolled` before syncing that host, so the agent has time to report. |
+
+**`status`**
+| Option | Default | Description |
+|---|---|---|
+| `check_ttl` | `60` | Seconds to cache the NetBox/PatchMon connectivity checks shown on the status page. |
+| `basic_auth` | unset | `username` + `password`. Protects `/`, `/status`, `/report`, `/log`, `/log/stream` and `/sync`. `/health` and `/webhook` stay open. |
+
+**`log`** (see [Logging](#logging))
+| Option | Default | Description |
+|---|---|---|
+| `level` | `INFO` | `DEBUG` or `TRACE` turns on debug mode. Overridden by `--log-level`, `--debug`, `LOG_LEVEL`, `DEBUG=1`. |
+| `file` | unset | Log file path; console only when unset. Overridden by `--log-file` / `LOG_FILE`. |
+| `rotation` | `"10 MB"` | Start a new file at this size (`"10 MB"`) or time (`"00:00"`, `"1 week"`). |
+| `retention` | `5` | Rotated files to keep, or a maximum age such as `"14 days"`. |
+| `compression` | unset | Compress rotated files, e.g. `gz`. |
+| `serialize` | `false` | Write the file as JSON lines. |
+| `buffer_lines` | `1000` | Recent lines kept in memory and replayed when `/log` is opened. |
+
+**Top level**
+| Option | Default | Description |
+|---|---|---|
+| `state_dir` | `state` | Where pending-package snapshots, the last report and stats are saved. Relative to the working directory. |
+| `sync_interval_minutes` | `60` | Minutes between full syncs (decimals allowed). A sync also runs at startup. The old `sync_interval` (seconds) key is rejected. |
+| `last_patched_field` | `last_patched` | Name of the datetime custom field set on patch runs. Created on VMs and devices if missing. |
+
+**`sync`**
+| Option | Default | Description |
+|---|---|---|
+| `dry_run` | `false` | Log every NetBox change as `[dry-run]` without writing it. Webhook journal entries are not written either. |
+| `platform` | `true` | Set the platform from `platform_map`. |
+| `resources` | `true` | Set vCPUs and memory (VMs only). |
+| `virtual_disks` | `false` | Create/update virtual disks from mountpoints (VMs only). The agent reports partitions, not disks, so it's off by default. |
+| `interfaces` | `true` | Interfaces, MAC addresses, IP addresses and the primary IPv4. |
+| `services` | `true` | Services from `service_map`. |
+| `flush_every_hosts` | `25` | Send queued NetBox writes after this many hosts (and at the end of the sync). |
+
+**`virtual_disks`**
+| Option | Default | Description |
+|---|---|---|
+| `ignore_mountpoints` | `["/boot*"]` | Glob patterns for mountpoints that never become disks. |
+| `remove_stale` | `false` | Delete disks named after a mountpoint that's no longer reported. Other disks are never touched. |
+
+**`interfaces`**
+| Option | Default | Description |
+|---|---|---|
+| `ignore` | `["lo", "docker*", "br-*", "veth*", "virbr*", "cali*", "flannel*", "cni*"]` | Glob patterns for interface names to skip. |
+
+**`platform_map`** (list, default empty) maps PatchMon OS to a NetBox platform. Entries are checked in order and the first match wins. Matching is case-insensitive globbing. The platform must already exist in NetBox; if it doesn't, a warning is logged and the platform isn't changed.
+| Field | Default | Description |
+|---|---|---|
+| `os_type` | `*` | Glob against PatchMon's OS type, e.g. `"Debian*"`. |
+| `os_version` | `*` | Glob against PatchMon's OS version, e.g. `"13*"`. |
+| `platform` | required | NetBox platform slug. |
+
+**`service_map`** (list, default empty) creates a service from a NetBox service template when any installed package matches. The service is removed when no package matches any more. Services for templates not listed here are never touched. The template must already exist in NetBox.
+| Field | Description |
+|---|---|
+| `service_template` | NetBox service template name. |
+| `packages` | Glob patterns against installed package names (case-sensitive), e.g. `["nginx", "nginx-*"]`. |
+
 ## Endpoints
 | Path | Purpose |
 |---|---|
@@ -78,7 +171,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now patchmon-sync-manage
 | `POST /sync` | trigger a full sync now |
 | `GET /log` | live log viewer: level filter, text filter, pause |
 | `GET /log/stream` | the live log as Server-Sent Events (`curl -N`) |
-| `GET /health` | liveness check, no auth |
+| `GET /health` | liveness check, no auth: last sync time and counts, next sync, counters and NetBox change totals (no host names) |
 
 `/`, `/status`, `/report`, `/sync` and `/log` can be protected with `status.basic_auth`.
 

@@ -6,6 +6,7 @@ import json
 import secrets
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -125,7 +126,27 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/health")
     async def health_check():
-        return {"status": "ok"}
+        """Liveness plus sync summary. No auth, so aggregate numbers only: no host names, no backend checks."""
+        snap = stats.snapshot()
+        last = snap["last_sync"]
+        age = None
+        if last and last.get("time"):
+            try:
+                age = int(time.time() - datetime.fromisoformat(last["time"]).timestamp())
+            except ValueError:
+                pass
+        return {
+            "status": "ok",
+            "dry_run": cfg.sync.dry_run,
+            "uptime_seconds": snap["uptime_seconds"],
+            "sync_running": syncer.running,
+            "sync_interval_minutes": cfg.sync_interval_minutes,
+            "last_sync": last,
+            "last_sync_age_seconds": age,
+            "next_sync": snap["next_sync"],
+            "counters": snap["counters"],
+            "netbox_changes": snap["netbox_changes"],
+        }
 
     @app.post("/webhook")
     async def webhook(request: Request):
