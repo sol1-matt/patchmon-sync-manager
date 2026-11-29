@@ -8,6 +8,9 @@ from patchmon_sync_manager.state import State
 from patchmon_sync_manager.stats import Stats
 from patchmon_sync_manager.webhook import WebhookProcessor
 
+H1 = "da233532-a170-4653-a4f4-e5afc207a26c"
+H2 = "59298aa1-bc7f-4a87-b47d-d2c1376f88cf"
+
 
 class FakePM:
     def __init__(self):
@@ -30,6 +33,9 @@ class FakeNB:
 
     def find_by_name(self, name):
         return self.target if name == "web01" else None
+
+    def patch_run_recorded(self, target, run_id):
+        return any(f"**PatchMon run:** `{run_id}`" in c for _, c, _ in self.journals)
 
     def record_patch(self, target, comments, field, value):
         self.journals.append((target, comments, "success"))
@@ -55,13 +61,13 @@ def test_patch_all_flow(tmp_path):
 
     async def run():
         # patch_run_started refreshes the snapshot...
-        proc.dispatch({"event_type": "patch_run_started", "metadata": {"host_id": "h1", "host_name": "web01"}})
+        proc.dispatch({"event_type": "patch_run_started", "metadata": {"host_id": H1, "host_name": "web01"}})
         await asyncio.gather(*proc._tasks)
         # ...the patch run applies openssl only...
         pm.pending = [p for p in pm.pending if p["name"] == "curl"]
         proc.dispatch({"event_type": "patch_run_completed", "title": "Patch Run Completed - web01",
                        "reference": {"type": "patch_run", "id": "run-9"},
-                       "metadata": {"host_id": "h1", "host_name": "web01", "patch_type": "patch_all",
+                       "metadata": {"host_id": H1, "host_name": "web01", "patch_type": "patch_all",
                                     "dry_run": False, "stage": "completed"}})
         await asyncio.gather(*proc._tasks)
 
@@ -78,9 +84,34 @@ def test_enrol_sync_debounced(tmp_path):
     proc, _, _, syncer = make(tmp_path)
 
     async def run():
-        proc.dispatch({"event_type": "host_enrolled", "metadata": {"host_id": "h2", "host_name": "new01"}})
-        proc.dispatch({"event_type": "host_enrolled", "metadata": {"host_id": "h2", "host_name": "new01"}})
+        proc.dispatch({"event_type": "host_enrolled", "metadata": {"host_id": H2, "host_name": "new01"}})
+        proc.dispatch({"event_type": "host_enrolled", "metadata": {"host_id": H2, "host_name": "new01"}})
         await asyncio.gather(*proc._tasks, return_exceptions=True)
 
     asyncio.run(run())
-    assert syncer.calls == ["h2"]
+    assert syncer.calls == [H2]
+
+
+def test_patch_run_not_recorded_twice(tmp_path):
+    proc, _, nb, _ = make(tmp_path)
+    proc.cfg.webhook.post_run_delay = 0
+    completed = {"event_type": "patch_run_completed", "reference": {"type": "patch_run", "id": "run-42"},
+                 "metadata": {"host_id": H1, "host_name": "web01", "patch_type": "patch_package",
+                              "packages": ["curl"]}}
+
+    async def run():
+        # A replay while the first is still being handled is dropped straight away...
+        assert proc.dispatch(completed) == "journal scheduled"
+        assert proc.dispatch(completed) == "duplicate ignored"
+        await asyncio.gather(*proc._tasks)
+        # ...and a later replay finds the run in the NetBox journal.
+        assert proc.dispatch(completed) == "journal scheduled"
+        await asyncio.gather(*proc._tasks)
+        # A different run is still written.
+        assert proc.dispatch({**completed, "reference": {"id": "run-43"}}) == "journal scheduled"
+        await asyncio.gather(*proc._tasks)
+
+    asyncio.run(run())
+    assert len(nb.journals) == 2
+    assert "`run-42`" in nb.journals[0][1] and "`run-43`" in nb.journals[1][1]
+    assert proc.stats.counters["webhook.duplicate_patch_run"] == 2

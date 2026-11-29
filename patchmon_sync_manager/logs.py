@@ -151,7 +151,7 @@ def setup_logging(cfg: LogConfig, level_override: str | None = None) -> None:
     logger.remove()
     logger.add(sys.stdout, format=console_fmt, **common)
     if cfg.file:
-        Path(cfg.file).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg.file).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         logger.add(
             cfg.file,
             format=plain_fmt,
@@ -163,7 +163,8 @@ def setup_logging(cfg: LogConfig, level_override: str | None = None) -> None:
             **common,
         )
     broadcaster.resize(cfg.buffer_lines)
-    logger.add(broadcaster.sink, format=plain_fmt, colorize=False, **common)
+    # /log is reachable over HTTP: never show traceback variable values there (they can include tokens).
+    logger.add(broadcaster.sink, format=plain_fmt, colorize=False, **{**common, "diagnose": False})
 
     logging.basicConfig(handlers=[InterceptHandler()], level=0, force=True)
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "fastapi"):

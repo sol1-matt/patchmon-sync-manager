@@ -10,8 +10,8 @@ from loguru import logger as log
 
 from .config import Config
 from .logs import log_failure
-from .netbox import NetBox
-from .patchmon import PatchMonClient
+from .netbox import NetBox, run_marker
+from .patchmon import PatchMonClient, valid_host_id
 from .state import State
 from .stats import Stats, utcnow_iso
 from .sync import Syncer
@@ -20,9 +20,10 @@ SIGNATURE_HEADER = "X-PatchMon-Signature"
 
 
 def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
-    """PatchMon sends 'sha256=<hex hmac-sha256 of raw body>' when a signing secret is set."""
+    """PatchMon sends 'sha256=<hex hmac-sha256 of raw body>' when a signing secret is set.
+    No secret means nothing can be verified, so this returns False (see webhook.allow_unsigned)."""
     if not secret:
-        return True
+        return False
     if not header or not header.startswith("sha256="):
         return False
     expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -41,6 +42,12 @@ def diff_updated(before: dict | None, after_pending: list[dict]) -> list[dict]:
     ]
 
 
+def patch_run_id(payload: dict) -> str | None:
+    ref = payload.get("reference") or {}
+    run_id = ref.get("id")
+    return str(run_id).replace("`", "") if run_id not in (None, "") else None
+
+
 def compose_journal(payload: dict, updated: list[dict] | None, snapshot_time: str | None) -> str:
     meta = payload.get("metadata") or {}
     lines = [f"### {payload.get('title') or 'Patch run completed'}", ""]
@@ -48,9 +55,9 @@ def compose_journal(payload: dict, updated: list[dict] | None, snapshot_time: st
         lines.append(f"**Policy:** {meta['policy_name']}  ")
     patch_type = meta.get("patch_type", "")
     lines.append(f"**Patch type:** {'all packages' if patch_type == 'patch_all' else 'selected packages'}  ")
-    ref = payload.get("reference") or {}
-    if ref.get("id"):
-        lines.append(f"**PatchMon run:** `{ref['id']}`  ")
+    run_id = patch_run_id(payload)
+    if run_id:
+        lines.append(f"{run_marker(run_id)}  ")
     lines.append("")
 
     if updated:
@@ -81,6 +88,7 @@ class WebhookProcessor:
         self.cfg, self.pm, self.nb, self.state, self.stats, self.syncer = cfg, pm, nb, state, stats, syncer
         self._enrol_tasks: dict[str, asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._runs_in_flight: set[str] = set()  # patch runs being handled now (journal not written yet)
 
     def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -100,6 +108,10 @@ class WebhookProcessor:
         return result
 
     def _dispatch(self, event: str, meta: dict, payload: dict) -> str:
+        if meta.get("host_id") is not None and not valid_host_id(meta["host_id"]):
+            log.warning("webhook {} rejected: host_id {!r} is not a PatchMon host id (UUID)", event, meta["host_id"])
+            self.stats.incr("webhook.rejected_host_id")
+            return "rejected: invalid host_id"
 
         if event == "test":
             self.stats.event("webhook", "test event received")
@@ -113,7 +125,16 @@ class WebhookProcessor:
             if meta.get("dry_run"):
                 self.stats.event("webhook", f"dry run completed on {meta.get('host_name')} - ignored")
                 return "dry run ignored"
-            self._spawn(self._handle_completed(payload))
+            run_id = patch_run_id(payload)
+            if run_id and run_id in self._runs_in_flight:
+                log.info("patch run {} is already being handled - duplicate webhook ignored", run_id)
+                self.stats.incr("webhook.duplicate_patch_run")
+                return "duplicate ignored"
+            if run_id:
+                self._runs_in_flight.add(run_id)
+            task = self._spawn(self._handle_completed(payload))
+            if run_id:
+                task.add_done_callback(lambda _t: self._runs_in_flight.discard(run_id))
             return "journal scheduled"
         if event == "host_enrolled":
             self._schedule_enrol_sync(meta.get("host_id"), meta.get("host_name"))
@@ -150,6 +171,16 @@ class WebhookProcessor:
                 self.stats.event("webhook", f"patch_run_completed for {friendly}: no NetBox object named "
                                  f"{friendly!r}; journal not written", ok=False)
                 return
+
+            run_id = patch_run_id(payload)
+            if run_id and await asyncio.to_thread(self.nb.patch_run_recorded, target, run_id):
+                log.info("{}: patch run {} already has a journal entry - not written again", target.label, run_id)
+                self.stats.incr("webhook.duplicate_patch_run")
+                self.stats.event("webhook", f"patch_run_completed for {target.label}: run {run_id} already "
+                                 "recorded - skipped")
+                return
+            if not run_id:
+                log.warning("{}: patch_run_completed has no reference.id - can't check for duplicates", friendly)
 
             updated: list[dict] | None = None
             log.debug("{}: NetBox target {}, snapshot {} ({} pending packages)", friendly, target.label,

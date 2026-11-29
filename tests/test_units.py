@@ -30,7 +30,7 @@ def test_signature():
     assert not verify_signature("s3cret", body, sign("other", body))
     assert not verify_signature("s3cret", body, None)
     assert not verify_signature("s3cret", body, "deadbeef")
-    assert verify_signature("", body, None)  # no secret configured
+    assert not verify_signature("", body, None)  # no secret configured: nothing is verified
 
 
 PLATFORMS = [

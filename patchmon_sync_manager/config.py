@@ -29,6 +29,8 @@ class NetBoxConfig(BaseModel):
 
 class WebhookConfig(BaseModel):
     signing_secret: str = ""
+    allow_unsigned: bool = False     # accept webhooks without a signature when no secret is set (not advised)
+    max_body_bytes: int = Field(10 * 1024 * 1024, gt=0)  # larger webhook bodies are rejected with 413
     post_run_delay: int = 120
     enrol_sync_delay: int = 300
 
@@ -40,7 +42,8 @@ class BasicAuth(BaseModel):
 
 class StatusConfig(BaseModel):
     check_ttl: int = 60
-    basic_auth: BasicAuth | None = None
+    basic_auth: BasicAuth | None = None  # browser login for the status pages
+    api_token: str = ""                  # "Authorization: Bearer <token>" for scripts/monitoring
 
 
 class LogConfig(BaseModel):

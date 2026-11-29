@@ -57,3 +57,48 @@ def test_status_basic_auth(tmp_path):
     assert client.get("/status").status_code == 401
     assert client.get("/health").status_code == 200
     assert client.get("/report", auth=("a", "b")).status_code == 200
+
+
+def test_webhook_rejected_without_secret(tmp_path):
+    client, _ = make_client(tmp_path, webhook={"signing_secret": ""})
+    r = client.post("/webhook", json={"event_type": "test"})
+    assert r.status_code == 503
+    client, _ = make_client(tmp_path, webhook={"signing_secret": "", "allow_unsigned": True})
+    assert client.post("/webhook", json={"event_type": "test"}).status_code == 200
+
+
+def test_webhook_body_limit(tmp_path):
+    client, _ = make_client(tmp_path, webhook={"signing_secret": "s3cret", "max_body_bytes": 100})
+    assert post(client, {"event_type": "test", "pad": "x" * 200}).status_code == 413
+    assert post(client, {"event_type": "test"}).status_code == 200
+
+
+def test_webhook_rejects_bad_host_id(tmp_path):
+    client, _ = make_client(tmp_path)
+    r = post(client, {"event_type": "host_enrolled", "metadata": {"host_id": "../../admin/users?x="}})
+    assert r.status_code == 400
+
+
+def test_patchmon_client_refuses_path_injection():
+    import pytest
+
+    from patchmon_sync_manager.patchmon import _host_path, valid_host_id
+    assert valid_host_id("da233532-a170-4653-a4f4-e5afc207a26c")
+    for bad in ["../../admin", "da233532a1704653a4f4e5afc207a26c", "x?y", "", None, 5]:
+        assert not valid_host_id(bad)
+    with pytest.raises(ValueError):
+        _host_path("../../admin/users?x=", "packages")
+
+
+def test_basic_auth_or_token(tmp_path):
+    client, _ = make_client(tmp_path, status={"basic_auth": {"username": "a", "password": "b"}, "api_token": "tok"})
+    assert client.get("/status").status_code == 401
+    assert client.get("/status", auth=("a", "b")).status_code == 200
+    assert client.get("/status", auth=("a", "wrong")).status_code == 401
+    assert client.get("/report", headers={"Authorization": "Bearer tok"}).status_code == 200
+    assert client.get("/report", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/report", auth=("é", "b")).status_code == 401  # non-ASCII: 401, not 500
+    assert client.get("/health").status_code == 200
+    token_only, _ = make_client(tmp_path, status={"api_token": "tok"})
+    assert token_only.get("/report").status_code == 401
+    assert token_only.get("/report", headers={"Authorization": "Bearer tok"}).status_code == 200

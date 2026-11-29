@@ -11,6 +11,8 @@ ExecStart=/opt/patchmon-sync-manager/.venv/bin/patchmon-sync-manager -c /etc/pat
 # Optional secrets as KEY=value (NETBOX_TOKEN, PATCHMON_TOKEN_SECRET, WEBHOOK_SIGNING_SECRET)
 EnvironmentFile=-/etc/patchmon-sync-manager/env
 Restart=on-failure
+# Config, state and log files readable by the service user only
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

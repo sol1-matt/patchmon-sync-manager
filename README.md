@@ -20,9 +20,11 @@ When there is no match, the service looks up the host's IP in NetBox. If that IP
 
 Every sync refreshes the snapshot. Route **`patch_run_started`** to this service as well: it then takes a fresh snapshot right before each run, which gives the most accurate list. If no snapshot exists, the journal entry says the individual packages could not be determined.
 
+**Each patch run is recorded once.** The journal entry includes the PatchMon run id (`reference.id`). Before writing, the service searches that object's NetBox journal for the id and skips the run if it's already there, so a resent or replayed webhook doesn't add a duplicate. A copy that arrives while the first is still being handled is dropped straight away. If you delete the journal entry in NetBox, a resent webhook will write it again.
+
 ## PatchMon setup
 1. **API credential:** create one under Settings → Integrations with scope `host:get`, and put the key and secret in `patchmon:`.
-2. **Webhook destination:** add one with URL `http://<this-service>:8080/webhook` and a **signing secret**. Put the same secret in `webhook.signing_secret`. Requests are checked against `X-PatchMon-Signature: sha256=<hmac>`.
+2. **Webhook destination:** add one with URL `http://<this-service>:8080/webhook` and a **signing secret**. Put the same secret in `webhook.signing_secret`. Requests are checked against `X-PatchMon-Signature: sha256=<hmac>`. Webhooks are rejected until a secret is set.
 3. **Notification route:** add one for `patch_run_completed`, `patch_run_started` and `host_enrolled` to that destination. Other events are accepted and ignored.
 
 ## NetBox requirements
@@ -98,7 +100,9 @@ Secrets can come from environment variables instead of the file. These override 
 **`webhook`**
 | Option | Default | Description |
 |---|---|---|
-| `signing_secret` | `""` | Must match the signing secret on the PatchMon webhook destination. Each request's `X-PatchMon-Signature` (HMAC-SHA256 of the body) is checked. Empty = **no check**, any webhook is accepted. |
+| `signing_secret` | `""` | Must match the signing secret on the PatchMon webhook destination. Each request's `X-PatchMon-Signature` (HMAC-SHA256 of the body) is checked. **Required**: while it's empty, webhooks are rejected (503). |
+| `allow_unsigned` | `false` | Accept webhooks without a signature when `signing_secret` is empty. Anyone who can reach `/webhook` could then write NetBox journal entries, so only use it for testing. |
+| `max_body_bytes` | `10485760` | Webhook bodies larger than this (10 MB) are rejected with 413. |
 | `post_run_delay` | `120` | Seconds to wait after `patch_run_completed` (`patch_all` runs) before re-reading pending packages to work out what was updated. |
 | `enrol_sync_delay` | `300` | Seconds to wait after `host_enrolled` before syncing that host, so the agent has time to report. |
 
@@ -106,7 +110,10 @@ Secrets can come from environment variables instead of the file. These override 
 | Option | Default | Description |
 |---|---|---|
 | `check_ttl` | `60` | Seconds to cache the NetBox/PatchMon connectivity checks shown on the status page. |
-| `basic_auth` | unset | `username` + `password`. Protects `/`, `/status`, `/report`, `/log`, `/log/stream` and `/sync`. `/health` and `/webhook` stay open. |
+| `basic_auth` | unset | `username` + `password` for browsers. |
+| `api_token` | `""` | Token for scripts and monitoring: `Authorization: Bearer <token>`. |
+
+When either is set, `/`, `/status`, `/report`, `/log`, `/log/stream` and `/sync` need the login or the token. With neither set they are open to anyone, and a warning is logged at startup. `/health` and `/webhook` never need them.
 
 **`log`** (see [Logging](#logging))
 | Option | Default | Description |

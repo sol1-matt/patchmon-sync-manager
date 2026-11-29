@@ -21,8 +21,11 @@ netbox:
   verify_ssl: true
 
 webhook:
-  # Must match the signing secret on the PatchMon webhook destination (X-PatchMon-Signature)
+  # Must match the signing secret on the PatchMon webhook destination (X-PatchMon-Signature).
+  # Required: webhooks are rejected while it is empty. Generate one with: openssl rand -hex 32
   signing_secret: ""
+  # allow_unsigned: false    # true = accept unsigned webhooks when no secret is set (anyone can then post)
+  max_body_bytes: 10485760   # 10 MB; larger webhook bodies are rejected (413)
   # Seconds to wait after patch_run_completed before re-reading pending packages (patch_all runs)
   post_run_delay: 120
   # Seconds to wait after host_enrolled before syncing the host (gives the agent time to report)
@@ -30,9 +33,12 @@ webhook:
 
 status:
   check_ttl: 60            # cache connectivity checks on the status page
-  # basic_auth:            # protects /, /status, /report, /log and /sync (not /webhook or /health)
+  # Without basic_auth or api_token, /, /status, /report, /log and /sync are open to anyone.
+  # /webhook (signature checked) and /health (aggregate numbers only) never need them.
+  # basic_auth:            # browser login
   #   username: admin
   #   password: change-me
+  # api_token: ""          # scripts: curl -H "Authorization: Bearer <token>"
 
 log:
   level: INFO              # DEBUG = debug mode: file/line/module/function on every line, more detail

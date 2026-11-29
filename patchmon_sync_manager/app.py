@@ -34,6 +34,28 @@ SSE_KEEPALIVE = 15  # seconds between keepalive comments on /log/stream
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
+def _same(a: str, b: str) -> bool:
+    """Constant-time compare (as bytes, so non-ASCII input is a mismatch rather than an error)."""
+    return secrets.compare_digest(a.encode(), b.encode())
+
+
+class BodyTooLarge(Exception):
+    pass
+
+
+async def read_body(request: Request, limit: int) -> bytes:
+    """Read the request body, refusing anything over limit bytes (without buffering more than that)."""
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > limit:
+        raise BodyTooLarge
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise BodyTooLarge
+    return bytes(body)
+
+
 class Health:
     """Connectivity checks against NetBox and PatchMon, cached for check_ttl seconds."""
 
@@ -100,6 +122,15 @@ def create_app(cfg: Config) -> FastAPI:
     async def lifespan(app: FastAPI):
         if cfg.sync.dry_run:
             log.warning("sync.dry_run is enabled - no changes will be written to NetBox")
+        if not cfg.webhook.signing_secret:
+            if cfg.webhook.allow_unsigned:
+                log.warning("webhook.signing_secret is not set and webhook.allow_unsigned is true - "
+                            "ANY webhook is accepted; anyone who can reach /webhook can write NetBox journals")
+            else:
+                log.warning("webhook.signing_secret is not set - all webhooks will be rejected until it is")
+        if cfg.status.basic_auth is None and not cfg.status.api_token:
+            log.warning("status.basic_auth and status.api_token are not set - the status pages, /log and "
+                        "/sync are open to anyone who can reach {}:{}", cfg.listen.host, cfg.listen.port)
         loop_task = asyncio.create_task(sync_loop())
         yield
         syncer.stop()
@@ -115,14 +146,18 @@ def create_app(cfg: Config) -> FastAPI:
 
     security = HTTPBasic(auto_error=False)
 
-    def require_auth(creds: HTTPBasicCredentials | None = Depends(security)) -> None:
-        ba = cfg.status.basic_auth
-        if ba is None:
+    def require_auth(request: Request, creds: HTTPBasicCredentials | None = Depends(security)) -> None:
+        """Basic auth (browsers) or "Authorization: Bearer <api_token>" (scripts). Open when neither is set."""
+        ba, token = cfg.status.basic_auth, cfg.status.api_token
+        if ba is None and not token:
             return
-        if creds is None or not (
-            secrets.compare_digest(creds.username, ba.username) and secrets.compare_digest(creds.password, ba.password)
-        ):
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, headers={"WWW-Authenticate": "Basic"})
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        if token and scheme.lower() == "bearer" and _same(value.strip(), token):
+            return
+        if ba and creds and _same(creds.username, ba.username) and _same(creds.password, ba.password):
+            return
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                            headers={"WWW-Authenticate": 'Basic realm="patchmon-sync-manager"' if ba else "Bearer"})
 
     @app.get("/health")
     async def health_check():
@@ -150,21 +185,35 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.post("/webhook")
     async def webhook(request: Request):
-        body = await request.body()
-        log.debug("webhook from {}: {} bytes, signature header {}", request.client.host if request.client else "?",
+        client = request.client.host if request.client else "?"
+        try:
+            body = await read_body(request, cfg.webhook.max_body_bytes)
+        except BodyTooLarge:
+            log.warning("webhook rejected: body from {} larger than webhook.max_body_bytes ({})",
+                        client, cfg.webhook.max_body_bytes)
+            stats.incr("webhook.rejected_too_large")
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "body too large")
+        log.debug("webhook from {}: {} bytes, signature header {}", client,
                   len(body), "present" if request.headers.get(SIGNATURE_HEADER) else "missing")
-        if not verify_signature(cfg.webhook.signing_secret, body, request.headers.get(SIGNATURE_HEADER)):
-            log.warning("webhook rejected: bad or missing signature from {}",
-                        request.client.host if request.client else "?")
+        if not cfg.webhook.signing_secret and not cfg.webhook.allow_unsigned:
+            log.warning("webhook from {} rejected: webhook.signing_secret is not set", client)
+            stats.incr("webhook.rejected_no_secret")
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "webhook signing secret not configured")
+        if cfg.webhook.signing_secret and not verify_signature(cfg.webhook.signing_secret, body,
+                                                               request.headers.get(SIGNATURE_HEADER)):
+            log.warning("webhook rejected: bad or missing signature from {}", client)
             stats.incr("webhook.rejected_signature")
-            stats.event("webhook", f"rejected: bad signature from {request.client.host if request.client else '?'}",
-                        ok=False)
+            stats.event("webhook", f"rejected: bad signature from {client}", ok=False)
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid signature")
         try:
             payload = json.loads(body)
         except json.JSONDecodeError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid JSON")
+        if not isinstance(payload, dict):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "expected a JSON object")
         result = processor.dispatch(payload)
+        if result.startswith("rejected"):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, result)
         code = status.HTTP_202_ACCEPTED if result.endswith("scheduled") else status.HTTP_200_OK
         return JSONResponse({"result": result}, status_code=code)
 

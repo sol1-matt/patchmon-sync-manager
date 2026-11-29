@@ -22,6 +22,11 @@ def _log_response(resp: requests.Response, *args, **kwargs) -> None:
               resp.elapsed.total_seconds() * 1000)
 
 
+def run_marker(run_id: str) -> str:
+    """The line written into a journal entry that identifies the PatchMon patch run."""
+    return f"**PatchMon run:** `{run_id}`"
+
+
 @dataclass
 class Target:
     """A matched NetBox object: a virtual machine or a device."""
@@ -148,6 +153,13 @@ class NetBox:
         b.update(target.endpoint, target.obj.id, {"custom_fields": {field: value}},
                  area="custom_field", desc=f"{target.label} {field}={value}", host=target.obj.name)
         return b.flush()
+
+    def patch_run_recorded(self, target: Target, run_id: str) -> bool:
+        """True if the object's journal already has an entry for this PatchMon run (see compose_journal)."""
+        marker = run_marker(run_id)
+        entries = self.api.extras.journal_entries.filter(
+            assigned_object_type=target.object_type, assigned_object_id=target.obj.id, q=run_id)
+        return any(marker in (e.comments or "") for e in entries)
 
     def ensure_last_patched_field(self, name: str) -> None:
         if self.api.extras.custom_fields.get(name=name):
