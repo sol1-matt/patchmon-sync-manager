@@ -2,14 +2,22 @@ import hashlib
 import hmac
 from types import SimpleNamespace
 
-from patchmon_sync_manager.config import PlatformMapEntry, ServiceMapEntry, VirtualDiskConfig
+from patchmon_sync_manager.config import (
+    PlatformMapEntry,
+    ServiceMapEntry,
+    VirtualDiskConfig,
+)
 from patchmon_sync_manager.matching import match_host
 from patchmon_sync_manager.netbox import Target
 from patchmon_sync_manager.sync.disks import parse_size_mb, wanted_disks
 from patchmon_sync_manager.sync.interfaces import usable_addresses
 from patchmon_sync_manager.sync.platform import resolve_platform
 from patchmon_sync_manager.sync.services import wanted_templates
-from patchmon_sync_manager.webhook import compose_journal, diff_updated, verify_signature
+from patchmon_sync_manager.webhook import (
+    compose_journal,
+    diff_updated,
+    verify_signature,
+)
 
 
 def sign(secret, body):
@@ -130,3 +138,18 @@ def test_matching():
     assert entry["netbox_candidate"] == "web01.example.com"
 
     assert match_host(nb, {"friendly_name": "nope", "ip": "10.9.9.9"}).status == "unmatched"
+
+
+def test_sync_interval_is_minutes(tmp_path):
+    import pytest
+
+    from patchmon_sync_manager.config import load_config
+    base = "patchmon: {url: http://pm, token_key: k}\nnetbox: {url: http://nb}\n"
+    p = tmp_path / "c.yaml"
+    p.write_text(base)
+    assert load_config(p).sync_interval_seconds == 3600
+    p.write_text(base + "sync_interval_minutes: 15\n")
+    assert load_config(p).sync_interval_seconds == 900
+    p.write_text(base + "sync_interval: 3600\n")
+    with pytest.raises(ValueError, match="sync_interval_minutes"):
+        load_config(p)

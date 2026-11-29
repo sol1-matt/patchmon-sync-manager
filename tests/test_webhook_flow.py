@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+from patchmon_sync_manager.batch import FlushResult
 from patchmon_sync_manager.config import Config
 from patchmon_sync_manager.netbox import Target
 from patchmon_sync_manager.state import State
@@ -30,11 +31,10 @@ class FakeNB:
     def find_by_name(self, name):
         return self.target if name == "web01" else None
 
-    def add_journal(self, target, comments, kind="success"):
-        self.journals.append((target, comments, kind))
-
-    def set_custom_field(self, target, field, value):
+    def record_patch(self, target, comments, field, value):
+        self.journals.append((target, comments, "success"))
         self.fields.append((field, value))
+        return FlushResult(ok=2)
 
 
 def make(tmp_path):

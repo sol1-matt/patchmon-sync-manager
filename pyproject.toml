@@ -15,6 +15,7 @@ dependencies = [
     "pydantic>=2.6",
     "PyYAML>=6.0",
     "Jinja2>=3.1",
+    "loguru>=0.7",
 ]
 
 [project.optional-dependencies]

@@ -1,20 +1,25 @@
-"""pynetbox wrapper: object lookup, version handling, journal entries and dry-run aware writes."""
+"""pynetbox wrapper: object lookup, version handling, and batched (bulk) writes."""
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import pynetbox
 import requests
+from loguru import logger as log
 
+from .batch import Batch, FlushResult
 from .config import NetBoxConfig
 from .stats import Stats
 
-log = logging.getLogger(__name__)
-
 VM_TYPE = "virtualization.virtualmachine"
 DEVICE_TYPE = "dcim.device"
+
+
+def _log_response(resp: requests.Response, *args, **kwargs) -> None:
+    """requests hook: one debug line per NetBox API call."""
+    log.debug("NetBox {} {} -> {} ({:.0f} ms)", resp.request.method, resp.request.path_url, resp.status_code,
+              resp.elapsed.total_seconds() * 1000)
 
 
 @dataclass
@@ -33,6 +38,14 @@ class Target:
         return "virtualization.vminterface" if self.kind == "vm" else "dcim.interface"
 
     @property
+    def endpoint(self) -> str:
+        return "virtualization.virtual_machines" if self.kind == "vm" else "dcim.devices"
+
+    @property
+    def interface_endpoint(self) -> str:
+        return "virtualization.interfaces" if self.kind == "vm" else "dcim.interfaces"
+
+    @property
     def label(self) -> str:
         return f"{'VM' if self.kind == 'vm' else 'device'} {self.obj.name} (#{self.obj.id})"
 
@@ -40,10 +53,10 @@ class Target:
 class NetBox:
     def __init__(self, cfg: NetBoxConfig, stats: Stats, dry_run: bool = False):
         self.api = pynetbox.api(cfg.url.rstrip("/"), token=cfg.token)
-        if not cfg.verify_ssl:
-            session = requests.Session()
-            session.verify = False
-            self.api.http_session = session
+        session = requests.Session()
+        session.verify = cfg.verify_ssl
+        session.hooks["response"].append(_log_response)
+        self.api.http_session = session
         self.stats = stats
         self.dry_run = dry_run
         self._version: tuple[int, int] | None = None
@@ -60,16 +73,9 @@ class NetBox:
     def status(self) -> dict:
         return self.api.status()
 
-    def write(self, area: str, action: str, description: str, func: Callable[[], Any]) -> Any:
-        """Run a NetBox write unless in dry-run mode; record it either way."""
-        if self.dry_run:
-            log.info("[dry-run] %s %s: %s", area, action, description)
-            self.stats.change(area, f"{action}(dry-run)")
-            return None
-        log.info("%s %s: %s", area, action, description)
-        result = func()
-        self.stats.change(area, action)
-        return result
+    def batch(self) -> Batch:
+        """Queue writes and send them in bulk with flush(); see batch.py."""
+        return Batch(self)
 
     # ---------------------------------------------------------------- lookup
     def find_by_name(self, name: str) -> Target | None:
@@ -78,12 +84,15 @@ class NetBox:
             return None
         vms = list(self.api.virtualization.virtual_machines.filter(name=name))
         if len(vms) == 1:
+            log.debug("name {!r} matched VM #{}", name, vms[0].id)
             return Target("vm", vms[0])
         devs = list(self.api.dcim.devices.filter(name=name))
         if len(devs) == 1:
+            log.debug("name {!r} matched device #{}", name, devs[0].id)
             return Target("device", devs[0])
+        log.debug("name {!r}: {} VMs, {} devices - no unique match", name, len(vms), len(devs))
         if len(vms) + len(devs) > 1:
-            log.warning("name %r is ambiguous in NetBox (%d VMs, %d devices)", name, len(vms), len(devs))
+            log.warning("name {!r} is ambiguous in NetBox ({} VMs, {} devices)", name, len(vms), len(devs))
         return None
 
     def find_owner_by_ip(self, ip: str) -> Target | None:
@@ -93,7 +102,9 @@ class NetBox:
         for addr in self.api.ipam.ip_addresses.filter(address=ip):
             owner = self.ip_owner(addr)
             if owner:
+                log.debug("IP {} ({}) belongs to {}", ip, addr.address, owner.label)
                 return owner
+        log.debug("IP {} is not assigned to any VM or device in NetBox", ip)
         return None
 
     def ip_owner(self, addr: Any) -> Target | None:
@@ -106,28 +117,37 @@ class NetBox:
             return Target("device", self.api.dcim.devices.get(iface.device.id))
         return None
 
+    @staticmethod
+    def ip_assignment(addr: Any) -> dict | None:
+        """Describe where an IP is assigned, from the nested data (no extra API calls).
+        kind is "vm" or "device" for host interfaces, None for anything else (e.g. an FHRP group)."""
+        if not addr.assigned_object_id:
+            return None
+        iface = addr.assigned_object
+        parent, kind = None, None
+        if addr.assigned_object_type == "virtualization.vminterface" and iface is not None:
+            parent, kind = iface.virtual_machine, "vm"
+        elif addr.assigned_object_type == "dcim.interface" and iface is not None:
+            parent, kind = iface.device, "device"
+        if parent is None:
+            return {"kind": None, "id": None, "name": None, "interface": None,
+                    "label": f"{addr.assigned_object_type} #{addr.assigned_object_id}"}
+        return {"kind": kind, "id": parent.id, "name": parent.name, "interface": iface.name,
+                "label": f"{'VM' if kind == 'vm' else 'device'} {parent.name} interface {iface.name}"}
+
     # ---------------------------------------------------------------- writes
-    def add_journal(self, target: Target, comments: str, kind: str = "success") -> None:
-        self.write(
-            "journal", "create", f"{target.label} ({kind})",
-            lambda: self.api.extras.journal_entries.create(
-                assigned_object_type=target.object_type,
-                assigned_object_id=target.obj.id,
-                kind=kind,
-                comments=comments,
-            ),
-        )
-
-    def set_custom_field(self, target: Target, field: str, value: Any) -> None:
-        current = (target.obj.custom_fields or {}).get(field)
-        if current == value:
-            return
-
-        def _do():
-            target.obj.custom_fields[field] = value
-            target.obj.save()
-
-        self.write("custom_field", "update", f"{target.label} {field}={value}", _do)
+    def record_patch(self, target: Target, comments: str, field: str, value: Any) -> FlushResult:
+        """Journal entry + last_patched in one batch; one failing doesn't stop the other."""
+        b = self.batch()
+        b.create("extras.journal_entries", {
+            "assigned_object_type": target.object_type,
+            "assigned_object_id": target.obj.id,
+            "kind": "success",
+            "comments": comments,
+        }, area="journal", desc=f"{target.label} (success)", host=target.obj.name)
+        b.update(target.endpoint, target.obj.id, {"custom_fields": {field: value}},
+                 area="custom_field", desc=f"{target.label} {field}={value}", host=target.obj.name)
+        return b.flush()
 
     def ensure_last_patched_field(self, name: str) -> None:
         if self.api.extras.custom_fields.get(name=name):
@@ -143,10 +163,9 @@ class NetBox:
             payload["object_types"] = [DEVICE_TYPE, VM_TYPE]
         else:
             payload["content_types"] = [DEVICE_TYPE, VM_TYPE]
-        self.write(
-            "custom_field", "create", f"custom field {name} (datetime)",
-            lambda: self.api.extras.custom_fields.create(**payload),
-        )
+        b = self.batch()
+        b.create("extras.custom_fields", payload, area="custom_field", desc=f"custom field {name} (datetime)")
+        b.flush()
 
     def refresh(self, target: Target) -> Target:
         ep = self.api.virtualization.virtual_machines if target.kind == "vm" else self.api.dcim.devices

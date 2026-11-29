@@ -34,8 +34,17 @@ status:
   #   username: admin
   #   password: change-me
 
+log:
+  level: INFO              # DEBUG = debug mode: file/line/module/function on every line, more detail
+  # file: /var/log/patchmon-sync-manager/patchmon-sync-manager.log   # console only when unset
+  rotation: "10 MB"        # size ("10 MB") or time ("00:00", "1 week")
+  retention: 5             # rotated files to keep, or an age such as "14 days"
+  # compression: gz        # compress rotated files
+  serialize: false         # true = JSON lines in the file
+  buffer_lines: 1000       # recent lines kept in memory for the /log page
+
 state_dir: state           # pending-package snapshots, last report, persisted stats
-sync_interval: 3600        # seconds between full syncs
+sync_interval_minutes: 60  # minutes between full syncs
 last_patched_field: last_patched   # datetime custom field; created automatically if missing
 
 sync:
@@ -45,6 +54,7 @@ sync:
   virtual_disks: false     # agent reports partitions, not disks - enable if that suits you
   interfaces: true         # interfaces, MAC addresses and IP addresses
   services: true
+  flush_every_hosts: 25    # queued NetBox writes are sent in bulk after this many hosts (and at the end)
 
 virtual_disks:
   ignore_mountpoints: ["/boot*"]

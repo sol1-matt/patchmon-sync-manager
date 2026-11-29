@@ -1,10 +1,11 @@
 """Set vCPUs and memory on virtual machines from PatchMon system details."""
 from __future__ import annotations
 
-from ..netbox import NetBox, Target
+from ..batch import Batch
+from ..netbox import Target
 
 
-def sync_resources(nb: NetBox, target: Target, system: dict) -> None:
+def sync_resources(batch: Batch, target: Target, system: dict) -> None:
     if target.kind != "vm":
         return  # NetBox devices have no CPU/memory fields
     changes: dict = {}
@@ -18,8 +19,5 @@ def sync_resources(nb: NetBox, target: Target, system: dict) -> None:
             changes["memory"] = memory_mb
     if not changes:
         return
-
-    def _do():
-        target.obj.update(changes)
-
-    nb.write("resources", "update", f"{target.label} {changes}", _do)
+    batch.update(target.endpoint, target.obj.id, changes,
+                 area="resources", desc=f"{target.label} {changes}", host=target.obj.name)

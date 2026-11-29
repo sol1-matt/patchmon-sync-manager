@@ -3,18 +3,25 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
+from loguru import logger as log
 
 from .config import Config
+from .logs import active as log_active
+from .logs import broadcaster, log_failure
 from .netbox import NetBox
 from .patchmon import PatchMonClient
 from .state import State
@@ -22,7 +29,7 @@ from .stats import Stats, utcnow_iso
 from .sync import Syncer
 from .webhook import SIGNATURE_HEADER, WebhookProcessor, verify_signature
 
-log = logging.getLogger(__name__)
+SSE_KEEPALIVE = 15  # seconds between keepalive comments on /log/stream
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
@@ -67,13 +74,13 @@ def create_app(cfg: Config) -> FastAPI:
             await asyncio.to_thread(nb.ensure_last_patched_field, cfg.last_patched_field)
             for entry in cfg.platform_map:
                 if not await asyncio.to_thread(nb.api.dcim.platforms.get, slug=entry.platform):
-                    log.warning("platform_map: platform slug %r does not exist in NetBox", entry.platform)
+                    log.warning("platform_map: platform slug {!r} does not exist in NetBox", entry.platform)
             for entry in cfg.service_map:
                 if not await asyncio.to_thread(nb.api.ipam.service_templates.get, name=entry.service_template):
-                    log.warning("service_map: service template %r does not exist in NetBox", entry.service_template)
-            log.info("NetBox %s.%s reachable; startup checks done", *nb.version)
+                    log.warning("service_map: service template {!r} does not exist in NetBox", entry.service_template)
+            log.info("NetBox {}.{} reachable; startup checks done", *nb.version)
         except Exception as exc:
-            log.exception("startup checks failed")
+            log_failure("startup checks failed")
             stats.event("startup", f"startup checks failed: {exc}", ok=False)
 
     async def sync_loop() -> None:
@@ -82,11 +89,11 @@ def create_app(cfg: Config) -> FastAPI:
             try:
                 await asyncio.to_thread(syncer.run_full)
             except Exception as exc:
-                log.exception("full sync failed")
+                log_failure("full sync failed")
                 stats.event("sync", f"full sync failed: {exc}", ok=False)
                 stats.save()
-            stats.next_sync = time.time() + cfg.sync_interval
-            await asyncio.sleep(cfg.sync_interval)
+            stats.next_sync = time.time() + cfg.sync_interval_seconds
+            await asyncio.sleep(cfg.sync_interval_seconds)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -94,7 +101,11 @@ def create_app(cfg: Config) -> FastAPI:
             log.warning("sync.dry_run is enabled - no changes will be written to NetBox")
         loop_task = asyncio.create_task(sync_loop())
         yield
+        syncer.stop()
         loop_task.cancel()
+        # Let an in-flight sync finish its current host before closing the API clients.
+        if not await asyncio.to_thread(syncer.wait_idle, 30):
+            log.warning("sync still running after 30s; closing anyway")
         stats.save()
         pm.close()
 
@@ -119,7 +130,11 @@ def create_app(cfg: Config) -> FastAPI:
     @app.post("/webhook")
     async def webhook(request: Request):
         body = await request.body()
+        log.debug("webhook from {}: {} bytes, signature header {}", request.client.host if request.client else "?",
+                  len(body), "present" if request.headers.get(SIGNATURE_HEADER) else "missing")
         if not verify_signature(cfg.webhook.signing_secret, body, request.headers.get(SIGNATURE_HEADER)):
+            log.warning("webhook rejected: bad or missing signature from {}",
+                        request.client.host if request.client else "?")
             stats.incr("webhook.rejected_signature")
             stats.event("webhook", f"rejected: bad signature from {request.client.host if request.client else '?'}",
                         ok=False)
@@ -137,13 +152,15 @@ def create_app(cfg: Config) -> FastAPI:
         return {
             "connectivity": health.get(force),
             "dry_run": cfg.sync.dry_run,
-            "sync_interval": cfg.sync_interval,
+            "sync_interval_minutes": cfg.sync_interval_minutes,
             "stats": stats.snapshot(),
             "report": {
                 "generated": report.get("generated"),
                 "counts": report.get("counts", {}),
                 "unmatched": report.get("unmatched", []),
                 "issues": report.get("issues", []),
+                "writes": report.get("writes"),
+                "write_failures": report.get("write_failures", []),
             },
         }
 
@@ -160,13 +177,54 @@ def create_app(cfg: Config) -> FastAPI:
     async def report():
         return state.report
 
+    @app.get("/log", response_class=HTMLResponse, dependencies=[Depends(require_auth)])
+    async def log_page(request: Request):
+        return templates.TemplateResponse(request, "log.html", {"dry_run": cfg.sync.dry_run,
+                                                                 "log_file": cfg.log.file, **log_active})
+
+    @app.get("/log/stream", dependencies=[Depends(require_auth)])
+    async def log_stream(request: Request):
+        """Server-Sent Events: recent lines, then new lines as they are logged."""
+        try:
+            after = int(request.headers.get("last-event-id", "0"))
+        except ValueError:
+            after = 0
+        loop, queue = broadcaster.subscribe()
+
+        def frame(entry: dict) -> str:
+            return f"id: {entry['id']}\ndata: {json.dumps(entry)}\n\n"
+
+        async def events():
+            try:
+                yield "retry: 3000\n\n"
+                last = after
+                for entry in broadcaster.backlog(after):
+                    last = entry["id"]
+                    yield frame(entry)
+                while not await request.is_disconnected():
+                    try:
+                        entry = await asyncio.wait_for(queue.get(), SSE_KEEPALIVE)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    if entry is None:  # server shutting down
+                        break
+                    if entry["id"] > last:  # skip lines already sent in the backlog
+                        last = entry["id"]
+                        yield frame(entry)
+            finally:
+                broadcaster.unsubscribe(loop, queue)
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
     @app.post("/sync", dependencies=[Depends(require_auth)])
     async def trigger_sync(request: Request):
         async def _run():
             try:
                 await asyncio.to_thread(syncer.run_full)
             except Exception as exc:
-                log.exception("manual sync failed")
+                log_failure("manual sync failed")
                 stats.event("sync", f"manual sync failed: {exc}", ok=False)
         processor._spawn(_run())
         stats.event("sync", "manual sync requested")

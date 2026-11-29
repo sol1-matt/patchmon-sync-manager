@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ListenConfig(BaseModel):
@@ -43,6 +43,16 @@ class StatusConfig(BaseModel):
     basic_auth: BasicAuth | None = None
 
 
+class LogConfig(BaseModel):
+    level: str = "INFO"
+    file: str | None = None          # e.g. /var/log/patchmon-sync-manager/app.log; console only when unset
+    rotation: str = "10 MB"          # loguru rotation: size ("10 MB") or time ("00:00", "1 week")
+    retention: int | str = 5         # rotated files to keep, or an age such as "14 days"
+    compression: str | None = None   # e.g. "gz" to compress rotated files
+    serialize: bool = False          # write the file as JSON lines
+    buffer_lines: int = 1000         # recent lines kept in memory for /log
+
+
 class SyncToggles(BaseModel):
     dry_run: bool = False
     platform: bool = True
@@ -50,6 +60,7 @@ class SyncToggles(BaseModel):
     virtual_disks: bool = False
     interfaces: bool = True
     services: bool = True
+    flush_every_hosts: int = 25  # send queued NetBox writes (in bulk) after this many hosts
 
 
 class VirtualDiskConfig(BaseModel):
@@ -80,14 +91,26 @@ class Config(BaseModel):
     netbox: NetBoxConfig
     webhook: WebhookConfig = Field(default_factory=WebhookConfig)
     status: StatusConfig = Field(default_factory=StatusConfig)
+    log: LogConfig = Field(default_factory=LogConfig)
     state_dir: str = "state"
-    sync_interval: int = 3600
+    sync_interval_minutes: float = Field(60, gt=0)  # minutes between full syncs
     last_patched_field: str = "last_patched"
     sync: SyncToggles = Field(default_factory=SyncToggles)
     virtual_disks: VirtualDiskConfig = Field(default_factory=VirtualDiskConfig)
     interfaces: InterfaceConfig = Field(default_factory=InterfaceConfig)
     platform_map: list[PlatformMapEntry] = Field(default_factory=list)
     service_map: list[ServiceMapEntry] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed_keys(cls, data):
+        if isinstance(data, dict) and "sync_interval" in data:
+            raise ValueError("sync_interval (seconds) was renamed to sync_interval_minutes (minutes)")
+        return data
+
+    @property
+    def sync_interval_seconds(self) -> float:
+        return self.sync_interval_minutes * 60
 
 
 ENV_OVERRIDES = {

@@ -1,14 +1,14 @@
 """Create/remove NetBox services from service templates, driven by installed packages."""
 from __future__ import annotations
 
-import logging
 from fnmatch import fnmatch
 from typing import Any
 
+from loguru import logger as log
+
+from ..batch import Batch
 from ..config import ServiceMapEntry
 from ..netbox import NetBox, Target
-
-log = logging.getLogger(__name__)
 
 
 def wanted_templates(installed: list[str], service_map: list[ServiceMapEntry]) -> dict[str, list[str]]:
@@ -35,20 +35,22 @@ def _parent_payload(nb: NetBox, target: Target) -> dict:
 
 
 def sync_services(
-    nb: NetBox, target: Target, installed: list[str], service_map: list[ServiceMapEntry], templates_cache: dict
+    nb: NetBox, batch: Batch, target: Target, installed: list[str], service_map: list[ServiceMapEntry], cache: dict
 ) -> None:
     wanted = wanted_templates(installed, service_map)
     managed_names = {e.service_template for e in service_map}
     existing = {s.name: s for s in _existing_services(nb, target)}
+    log.debug("{}: services wanted {} existing {}", target.obj.name, wanted, sorted(existing))
 
     for name, pkgs in wanted.items():
         if name in existing:
             continue
-        if name not in templates_cache:
-            templates_cache[name] = nb.api.ipam.service_templates.get(name=name)
-        tmpl = templates_cache[name]
+        key = f"service_template:{name}"
+        if key not in cache:
+            cache[key] = nb.api.ipam.service_templates.get(name=name)
+        tmpl = cache[key]
         if tmpl is None:
-            log.warning("service template %r from service_map does not exist in NetBox", name)
+            log.warning("service template {!r} from service_map does not exist in NetBox", name)
             continue
         payload = {
             "name": tmpl.name,
@@ -57,9 +59,9 @@ def sync_services(
             "description": f"Detected by patchmon-sync-manager (packages: {', '.join(pkgs)})"[:200],
             **_parent_payload(nb, target),
         }
-        nb.write("service", "create", f"{target.label} {name}", lambda payload=payload: nb.api.ipam.services.create(**payload))
+        batch.create("ipam.services", payload, area="service", desc=f"{target.label} {name}", host=target.obj.name)
 
     # Remove only services named after a mapped template whose packages are gone.
     for name, svc in existing.items():
         if name in managed_names and name not in wanted:
-            nb.write("service", "delete", f"{target.label} {name}", svc.delete)
+            batch.delete("ipam.services", svc.id, area="service", desc=f"{target.label} {name}", host=target.obj.name)

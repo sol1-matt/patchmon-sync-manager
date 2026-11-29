@@ -3,7 +3,7 @@
 A small service that connects [PatchMon](https://patchmon.net) to NetBox.
 
 - **Webhook listener.** On `patch_run_completed`, it writes a NetBox journal entry listing the packages that were updated, with their from and to versions. It also sets the `last_patched` datetime custom field on the host.
-- **Periodic sync.** Every `sync_interval` it reads all PatchMon hosts and updates the matching NetBox VM or device: platform, vCPUs and memory, virtual disks, interfaces, MAC addresses, IP addresses and services.
+- **Periodic sync.** Every `sync_interval_minutes` minutes it reads all PatchMon hosts and updates the matching NetBox VM or device: platform, vCPUs and memory, virtual disks, interfaces, MAC addresses, IP addresses and services.
 - **Enrolment sync.** A `host_enrolled` webhook triggers a sync of that one host after `enrol_sync_delay`.
 - **Status page.** `GET /` shows connectivity to NetBox and PatchMon, the PatchMon host count, activity statistics, unmatched hosts and name mismatches, and recent events.
 
@@ -76,9 +76,37 @@ sudo systemctl daemon-reload && sudo systemctl enable --now patchmon-sync-manage
 | `GET /status` | status data as JSON (`?refresh=true` re-checks connectivity) |
 | `GET /report` | last sync report: counts, unmatched and mismatched hosts, issues |
 | `POST /sync` | trigger a full sync now |
+| `GET /log` | live log viewer: level filter, text filter, pause |
+| `GET /log/stream` | the live log as Server-Sent Events (`curl -N`) |
 | `GET /health` | liveness check, no auth |
 
-`/`, `/status`, `/report` and `/sync` can be protected with `status.basic_auth`.
+`/`, `/status`, `/report`, `/sync` and `/log` can be protected with `status.basic_auth`.
+
+## Logging
+Logging uses [loguru](https://github.com/Delgan/loguru).
+- **Console:** logs always go to stdout. Under systemd that ends up in `journalctl -u patchmon-sync-manager`, and under Docker in `docker logs`.
+- **File:** set `log.file` (or `--log-file` / `LOG_FILE`) to also write a rotating log file. Control it with `rotation`, `retention`, `compression`, and `serialize` (JSON lines).
+- **Live view:** `/log` shows the most recent `log.buffer_lines` lines, then new lines as they're logged.
+
+**Debug mode** is on when the level is `DEBUG`. Turn it on with any of:
+- `log.level: DEBUG` in the config
+- `--debug` or `DEBUG=1`
+- `--log-level DEBUG`
+
+In debug mode:
+- every line includes the source file, line, module and function
+- every PatchMon and NetBox API call is logged with its timing
+- matching decisions, per-host sync detail, webhook payloads and journal text are logged too
+- exceptions show full tracebacks with variable values
+
+Variable values can include secrets, so don't leave debug mode on in production.
+
+## How NetBox writes are made
+- **Plan, then write:** the sync reads everything it needs, then queues its changes. It sends them as **bulk** create, update and delete calls, grouped per endpoint, in chunks of 400. Queued writes go out every `sync.flush_every_hosts` hosts and at the end of the sync.
+- **One bad object doesn't block the rest:** NetBox runs each bulk call as a single transaction. If a bulk call fails, it is split in half and each half retried, halving again until only the bad objects fail. Each failure logs the full queued object and what was sent.
+- **Dependencies:** a new interface's MAC and IP addresses wait for the interface; the primary MAC waits for its MAC; the primary IP waits for its IP. If a parent write fails, its dependents are **skipped** rather than sent.
+- **Reporting:** failed and skipped writes are logged, listed on the status page, and included in `/report` under `write_failures`.
+- **Changelog:** on NetBox 4.4+, every write is tagged `patchmon-sync-manager` in the changelog.
 
 ## What gets changed in NetBox
 Each area can be switched on or off under `sync:`. With `dry_run: true`, every write, including journal entries, is logged and counted but not sent.
@@ -90,7 +118,12 @@ Each area can be switched on or off under `sync:`. With `dry_run: true`, every w
   - PatchMon reports filesystems, not block devices, so check this suits you before enabling it.
 - **interfaces:**
   - Interfaces are created or updated (MTU, enabled) and get a primary MAC address. Names in `interfaces.ignore` are skipped.
-  - Each IP is created, or assigned if it exists but is unassigned. An IP already assigned to another object is reported, not moved.
+  - IP addresses are handled like this:
+    - **Already on the right interface:** left alone.
+    - **On another interface of the same host:** moved to the right interface.
+    - **Unassigned:** assigned to the interface.
+    - **On a different host, or on something that isn't a host interface (such as an FHRP group):** not moved. It's reported as an **IP mismatch** in the log, on the status page and in `/report`.
+    - **Not in NetBox:** created.
   - `primary_ip4` is set from the PatchMon IP when the object has none.
 - **services:**
   - A service is created from its template when an installed package matches the map.

@@ -4,17 +4,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import logging
 from datetime import datetime, timezone
 
+from loguru import logger as log
+
 from .config import Config
+from .logs import log_failure
 from .netbox import NetBox
 from .patchmon import PatchMonClient
 from .state import State
 from .stats import Stats, utcnow_iso
 from .sync import Syncer
-
-log = logging.getLogger(__name__)
 
 SIGNATURE_HEADER = "X-PatchMon-Signature"
 
@@ -93,6 +93,13 @@ class WebhookProcessor:
         event = payload.get("event_type") or "unknown"
         meta = payload.get("metadata") or {}
         self.stats.incr(f"webhook.{event}")
+        log.debug("webhook payload: event={} severity={} reference={} metadata={}",
+                  event, payload.get("severity"), payload.get("reference"), meta)
+        result = self._dispatch(event, meta, payload)
+        log.info("webhook {} for {}: {}", event, meta.get("host_name") or "-", result)
+        return result
+
+    def _dispatch(self, event: str, meta: dict, payload: dict) -> str:
 
         if event == "test":
             self.stats.event("webhook", "test event received")
@@ -120,9 +127,9 @@ class WebhookProcessor:
         try:
             pending = await asyncio.to_thread(self.pm.host_packages, host_id, True)
             self.state.set_pending(host_id, pending, utcnow_iso())
-            log.info("pending-update snapshot for %s: %d packages", host_name, len(pending))
+            log.info("pending-update snapshot for {}: {} packages", host_name, len(pending))
         except Exception as exc:
-            log.exception("snapshot failed for %s", host_name)
+            log_failure("snapshot failed for {}", host_name)
             self.stats.event("webhook", f"pending snapshot failed for {host_name}: {exc}", ok=False)
 
     # --------------------------------------------------------------- patch_run_completed
@@ -145,11 +152,17 @@ class WebhookProcessor:
                 return
 
             updated: list[dict] | None = None
+            log.debug("{}: NetBox target {}, snapshot {} ({} pending packages)", friendly, target.label,
+                      before.get("taken") if before else "none",
+                      len(before.get("packages", {})) if before else 0)
             if meta.get("patch_type") == "patch_all" and before and host_id:
                 # Give the agent time to send a fresh package report after patching.
+                log.debug("{}: waiting {}s for the agent to re-report", friendly, self.cfg.webhook.post_run_delay)
                 await asyncio.sleep(self.cfg.webhook.post_run_delay)
                 after = await asyncio.to_thread(self.pm.host_packages, host_id, True)
                 updated = diff_updated(before, after)
+                log.debug("{}: {} still pending after run, {} updated: {}", friendly, len(after), len(updated),
+                          [u["name"] for u in updated])
                 self.state.set_pending(host_id, after, utcnow_iso())
             elif meta.get("packages") and before:
                 wanted = set(meta["packages"])
@@ -161,13 +174,20 @@ class WebhookProcessor:
                 updated += [{"name": n} for n in sorted(wanted - known)]
 
             comments = compose_journal(payload, updated, before.get("taken") if before else None)
-            await asyncio.to_thread(self.nb.add_journal, target, comments, "success")
-            await asyncio.to_thread(self.nb.set_custom_field, target, self.cfg.last_patched_field, patched_at)
-            self.stats.incr("journal_entries")
+            log.debug("{}: journal entry:\n{}", friendly, comments)
+            result = await asyncio.to_thread(self.nb.record_patch, target, comments,
+                                             self.cfg.last_patched_field, patched_at)
+            failed = {f["area"]: f["error"] for f in result.failed}
+            if "journal" not in failed:
+                self.stats.incr("journal_entries")
             count = f"{len(updated)} packages" if updated else "packages unknown"
-            self.stats.event("webhook", f"patch_run_completed: journal written for {target.label} ({count})")
+            parts = [f"journal {'FAILED: ' + failed['journal'] if 'journal' in failed else 'written'}",
+                     f"{self.cfg.last_patched_field} "
+                     f"{'FAILED: ' + failed['custom_field'] if 'custom_field' in failed else 'set'}"]
+            self.stats.event("webhook", f"patch_run_completed for {target.label} ({count}): {', '.join(parts)}",
+                             ok=not failed)
         except Exception as exc:
-            log.exception("patch_run_completed handling failed for %s", host_name)
+            log_failure("patch_run_completed handling failed for {}", host_name)
             self.stats.event("webhook", f"patch_run_completed for {host_name} failed: {exc}", ok=False)
         finally:
             self.stats.save()
@@ -191,7 +211,7 @@ class WebhookProcessor:
         try:
             await asyncio.to_thread(self.syncer.run_host, host_id)
         except Exception as exc:
-            log.exception("enrolment sync failed for %s", host_name)
+            log_failure("enrolment sync failed for {}", host_name)
             self.stats.event("enrol-sync", f"{host_name}: {exc}", ok=False)
         finally:
             self.stats.pending_enrol_syncs.discard(host_name or host_id)

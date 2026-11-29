@@ -1,14 +1,14 @@
 """Create/update VM virtual disks from the partitions PatchMon reports."""
 from __future__ import annotations
 
-import logging
 import re
 from fnmatch import fnmatch
 
+from loguru import logger as log
+
+from ..batch import Batch
 from ..config import VirtualDiskConfig
 from ..netbox import NetBox, Target
-
-log = logging.getLogger(__name__)
 
 _SIZE_RE = re.compile(r"^\s*([\d.]+)\s*GB", re.IGNORECASE)
 
@@ -34,27 +34,25 @@ def wanted_disks(disk_details: list[dict], cfg: VirtualDiskConfig) -> dict[str, 
     return result
 
 
-def sync_disks(nb: NetBox, target: Target, system: dict, cfg: VirtualDiskConfig) -> None:
+def sync_disks(nb: NetBox, batch: Batch, target: Target, system: dict, cfg: VirtualDiskConfig) -> None:
     if target.kind != "vm":
         return
     wanted = wanted_disks(system.get("disk_details", []), cfg)
     existing = {d.name: d for d in nb.api.virtualization.virtual_disks.filter(virtual_machine_id=target.obj.id)}
+    log.debug("{}: virtual disks wanted {} existing {}", target.label, wanted,
+              {n: d.size for n, d in existing.items()})
 
+    host = target.obj.name
     for name, size in wanted.items():
         disk = existing.get(name)
         if disk is None:
-            nb.write(
-                "virtual_disk", "create", f"{target.label} {name} {size}MB",
-                lambda name=name, size=size: nb.api.virtualization.virtual_disks.create(
-                    virtual_machine=target.obj.id, name=name, size=size,
-                    description="Managed by patchmon-sync-manager",
-                ),
-            )
+            batch.create("virtualization.virtual_disks", {
+                "virtual_machine": target.obj.id, "name": name, "size": size,
+                "description": "Managed by patchmon-sync-manager",
+            }, area="virtual_disk", desc=f"{target.label} {name} {size}MB", host=host)
         elif disk.size != size:
-            nb.write(
-                "virtual_disk", "update", f"{target.label} {name} {disk.size}->{size}MB",
-                lambda disk=disk, size=size: disk.update({"size": size}),
-            )
+            batch.update("virtualization.virtual_disks", disk.id, {"size": size},
+                         area="virtual_disk", desc=f"{target.label} {name} {disk.size}->{size}MB", host=host)
 
     if cfg.remove_stale:
         for name, disk in existing.items():
@@ -62,4 +60,5 @@ def sync_disks(nb: NetBox, target: Target, system: dict, cfg: VirtualDiskConfig)
             if name in wanted or not name.startswith("/"):
                 continue
             if not any(fnmatch(name, pat) for pat in cfg.ignore_mountpoints):
-                nb.write("virtual_disk", "delete", f"{target.label} {name}", disk.delete)
+                batch.delete("virtualization.virtual_disks", disk.id,
+                             area="virtual_disk", desc=f"{target.label} {name}", host=host)

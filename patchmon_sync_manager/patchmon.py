@@ -1,9 +1,11 @@
 """Client for the PatchMon integration API (scoped credentials, Basic auth)."""
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
+from loguru import logger as log
 
 from .config import PatchMonConfig
 
@@ -19,7 +21,10 @@ class PatchMonClient:
         )
 
     def _get(self, path: str, **params: Any) -> Any:
+        started = time.monotonic()
         resp = self._client.get(path, params=params or None)
+        log.debug("PatchMon GET {} {} -> {} ({:.0f} ms, {} bytes)", path, params or "", resp.status_code,
+                  (time.monotonic() - started) * 1000, len(resp.content))
         resp.raise_for_status()
         return resp.json()
 

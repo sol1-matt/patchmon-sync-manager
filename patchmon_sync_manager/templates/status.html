@@ -46,6 +46,7 @@
       · checks at {{ c.checked }}{% if d.dry_run %} · <span class="pill warn">DRY RUN</span>{% endif %}</div>
   </div>
   <div style="display:flex; gap:8px">
+    <a href="/log"><button type="button">Live log</button></a>
     <a href="/?refresh=true"><button type="button">Re-check</button></a>
     <form method="post" action="/sync"><button type="submit">Run sync now</button></form>
   </div>
@@ -67,13 +68,15 @@
     <div class="big">{{ c.patchmon.host_count if c.patchmon.ok else (r.counts.total or '–') }}</div>
     <div class="muted">{{ r.counts.matched or 0 }} matched · {{ r.counts.unmatched or 0 }} unmatched ·
       {{ r.counts.name_mismatch or 0 }} name mismatch{% if r.counts.errors %} · {{ r.counts.errors }} errors{% endif %}</div>
+    {% if r.writes %}<div class="muted">Last sync: {% if d.dry_run %}{{ r.writes.ok }} NetBox writes planned (dry run){% else %}{{ r.writes.ok }} NetBox writes
+      in {{ r.writes.api_calls }} API calls{% endif %}{% if r.writes.failed %} · <span class="pill bad">{{ r.writes.failed }} failed/skipped</span>{% endif %}</div>{% endif %}
   </div>
   <div class="card">
     <h2>Sync</h2>
     <dl>
       <dt>Last</dt><dd>{{ s.last_sync.time if s.last_sync else 'never' }}{% if s.last_sync %} ({{ s.last_sync.duration_seconds }}s){% endif %}</dd>
       <dt>Next</dt><dd>{{ s.next_sync or 'after current run' }}</dd>
-      <dt>Interval</dt><dd>{{ d.sync_interval }}s</dd>
+      <dt>Interval</dt><dd>{{ '%g' % d.sync_interval_minutes }} min</dd>
       {% if s.pending_enrol_syncs %}<dt>Enrol queue</dt><dd>{{ s.pending_enrol_syncs | join(', ') }}</dd>{% endif %}
     </dl>
   </div>
@@ -112,10 +115,39 @@
   {% else %}<p class="muted">Every PatchMon host matched a NetBox object.</p>{% endif %}
 </div>
 
-{% if r.issues %}
+{% set ip_mm = r.issues | selectattr("type", "defined") | selectattr("type", "equalto", "ip_mismatch") | list %}
+{% set other_issues = r.issues | reject("mapping") | list %}
+{% if ip_mm %}
+<div class="card">
+  <h2>IP mismatches <span class="muted" style="font-weight:400">· {{ ip_mm | length }} · not moved</span></h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Host</th><th>Interface</th><th>IP (PatchMon)</th><th>Assigned in NetBox to</th></tr></thead>
+    <tbody>
+    {% for i in ip_mm %}
+      <tr><td>{{ i.host }}</td><td>{{ i.interface }}</td><td><code>{{ i.ip }}</code></td><td>{{ i.assigned_to }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endif %}
+{% if r.write_failures %}
+<div class="card">
+  <h2>NetBox write failures <span class="muted" style="font-weight:400">· last sync · other writes went through</span></h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Host</th><th>Change</th><th>Object</th><th>Error</th></tr></thead>
+    <tbody>
+    {% for f in r.write_failures %}
+      <tr><td>{{ f.host or '' }}</td><td>{{ f.area }} {{ f.action }}</td><td>{{ f.desc }}</td>
+        <td>{% if f.skipped %}<span class="pill warn">skipped</span> {% else %}<span class="pill bad">failed</span> {% endif %}<code>{{ f.error }}</code></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endif %}
+{% if other_issues %}
 <div class="card">
   <h2>Sync issues</h2>
-  <ul>{% for i in r.issues %}<li>{{ i }}</li>{% endfor %}</ul>
+  <ul>{% for i in other_issues %}<li>{{ i }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
 
