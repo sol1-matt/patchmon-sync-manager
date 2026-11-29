@@ -46,8 +46,9 @@ class FakeEndpoint:
 
 
 class FakeNB:
-    def __init__(self, dry_run=False, bad=None):
+    def __init__(self, dry_run=False, bad=None, stamp_endpoints=()):
         self.dry_run, self.version = dry_run, (4, 6)
+        self.stamp_endpoints = set(stamp_endpoints)
         self.calls = []
         self.changes, self.counters = [], {}
         bad = bad or {}
@@ -62,6 +63,9 @@ class FakeNB:
 
     def batch(self):
         return Batch(self)
+
+    def update_time_stamp(self, endpoint):
+        return {"patchmon_sync_manager_update_time": "T"} if endpoint in self.stamp_endpoints else None
 
 
 def test_bulk_calls_and_dependency_order():
@@ -159,3 +163,49 @@ def test_failure_logs_whole_object():
         logger.remove(sink)
     detail = next(line for line in lines if "failed object" in line)
     assert "'endpoint': 'dcim.interfaces'" in detail and "'host': 'h1'" in detail and "'device': 7" in detail
+
+
+def test_update_time_stamped_only_where_field_applies():
+    nb = FakeNB(stamp_endpoints={"dcim.interfaces", "dcim.devices"})
+    sent = []
+    for ep in (nb.api.dcim.interfaces, nb.api.ipam.ip_addresses, nb.api.dcim.devices):
+        real_create, real_update = ep.create, ep.update
+        ep.create = lambda items, _r=real_create, **kw: (sent.extend(items), _r(items, **kw))[1]
+        ep.update = lambda items, _r=real_update, **kw: (sent.extend(items), _r(items, **kw))[1]
+    b = nb.batch()
+    b.create("dcim.interfaces", {"name": "eth0"}, area="interface", desc="eth0")
+    b.create("ipam.ip_addresses", {"address": "10.0.0.1/24"}, area="ip_address", desc="ip")
+    b.update("dcim.devices", 1, {"custom_fields": {"last_patched": "P"}}, area="cf", desc="lp")
+    b.delete("dcim.interfaces", 9, area="interface", desc="old")
+    b.flush()
+    by_key = {item.get("name") or item.get("address") or item.get("id"): item for item in sent}
+    assert by_key["eth0"]["custom_fields"] == {"patchmon_sync_manager_update_time": "T"}
+    assert "custom_fields" not in by_key["10.0.0.1/24"]  # field not assigned to IP addresses
+    assert by_key[1]["custom_fields"] == {"last_patched": "P", "patchmon_sync_manager_update_time": "T"}
+    assert "description" not in by_key["eth0"]
+
+
+def test_load_update_time_field():
+    from patchmon_sync_manager.netbox import NetBox
+
+    def nb_with(cf):
+        nb = NetBox.__new__(NetBox)
+        nb.update_time_field, nb.update_time_types, nb._update_field_outcome = "", set(), None
+        nb.api = NS(extras=NS(custom_fields=NS(get=lambda name: cf)))
+        return nb
+
+    name = "patchmon_sync_manager_update_time"
+    nb = nb_with(None)
+    nb.load_update_time_field(name)
+    assert nb.update_time_stamp("dcim.devices") is None
+
+    nb = nb_with(NS(type=NS(value="text"), object_types=["dcim.device"]))
+    nb.load_update_time_field(name)
+    assert nb.update_time_stamp("dcim.devices") is None
+
+    nb = nb_with(NS(type=NS(value="datetime"), object_types=["dcim.device", "ipam.ipaddress", "dcim.site"]))
+    nb.load_update_time_field(name)
+    assert nb.update_time_types == {"dcim.device", "ipam.ipaddress"}
+    assert list(nb.update_time_stamp("dcim.devices")) == [name]
+    assert nb.update_time_stamp("ipam.ip_addresses") is not None
+    assert nb.update_time_stamp("dcim.interfaces") is None

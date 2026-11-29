@@ -48,7 +48,6 @@ def sync_disks(nb: NetBox, batch: Batch, target: Target, system: dict, cfg: Virt
         if disk is None:
             batch.create("virtualization.virtual_disks", {
                 "virtual_machine": target.obj.id, "name": name, "size": size,
-                "description": "Managed by patchmon-sync-manager",
             }, area="virtual_disk", desc=f"{target.label} {name} {size}MB", host=host)
         elif disk.size != size:
             batch.update("virtualization.virtual_disks", disk.id, {"size": size},

@@ -14,7 +14,6 @@ from loguru import logger as log
 from ..batch import Batch, Ref
 from ..netbox import NetBox, Target
 
-DESCRIPTION = "Managed by patchmon-sync-manager"
 # PatchMon agent interface types -> NetBox dcim interface types (devices only; VM interfaces have no type).
 DEVICE_IFACE_TYPES = {"ethernet": "other", "wifi": "other-wireless", "bridge": "bridge"}
 
@@ -81,7 +80,7 @@ def _sync_interface(batch: Batch, target: Target, nb_iface: Any, pm_iface: dict)
     mtu = pm_iface.get("mtu") or None
     host = target.obj.name
     if nb_iface is None:
-        payload: dict[str, Any] = {"name": name, "enabled": enabled, "description": DESCRIPTION}
+        payload: dict[str, Any] = {"name": name, "enabled": enabled}
         if mtu:
             payload["mtu"] = mtu
         if target.kind == "vm":
@@ -133,7 +132,6 @@ def _sync_mac(nb: NetBox, batch: Batch, target: Target, nb_iface: Any, iface_id:
             "mac_address": mac,
             "assigned_object_type": target.interface_type,
             "assigned_object_id": iface_id,
-            "description": DESCRIPTION,
         }, area="mac_address", desc=label, host=host)
     batch.update(target.interface_endpoint, iface_id, {"primary_mac_address": mac_id},
                  area="mac_address", verb="set-primary", desc=label, host=host)
@@ -176,8 +174,7 @@ def _sync_ip(batch: Batch, target: Target, nb_iface: Any, iface_id: int | Ref, i
                        "netbox_ip": ip.address, "assigned_to": a["label"], "assigned_host": a["name"]})
         return None
 
-    return batch.create("ipam.ip_addresses", {"address": cidr, "status": "active", "description": DESCRIPTION,
-                                              **assign},
+    return batch.create("ipam.ip_addresses", {"address": cidr, "status": "active", **assign},
                         area="ip_address", desc=f"{cidr} on {target.label} {iface_name}", host=host)
 
 

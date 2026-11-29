@@ -52,6 +52,9 @@ log:
 state_dir: state           # pending-package snapshots, last report, persisted stats
 sync_interval_minutes: 60  # minutes between full syncs
 last_patched_field: last_patched   # datetime custom field; created automatically if missing
+# Datetime custom field stamped on every object this tool creates or updates. NOT created automatically:
+# add it in NetBox by hand and assign it to the object types you want stamped (see README).
+update_time_field: patchmon_sync_manager_update_time
 
 sync:
   dry_run: false           # log intended NetBox changes without writing them

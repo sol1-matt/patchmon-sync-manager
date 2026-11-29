@@ -95,6 +95,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def startup_checks() -> None:
         try:
             await asyncio.to_thread(nb.ensure_last_patched_field, cfg.last_patched_field)
+            await asyncio.to_thread(nb.load_update_time_field, cfg.update_time_field)
             for entry in cfg.platform_map:
                 if not await asyncio.to_thread(nb.api.dcim.platforms.get, slug=entry.platform):
                     log.warning("platform_map: platform slug {!r} does not exist in NetBox", entry.platform)
@@ -192,7 +193,7 @@ def create_app(cfg: Config) -> FastAPI:
             log.warning("webhook rejected: body from {} larger than webhook.max_body_bytes ({})",
                         client, cfg.webhook.max_body_bytes)
             stats.incr("webhook.rejected_too_large")
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "body too large")
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "body too large")
         log.debug("webhook from {}: {} bytes, signature header {}", client,
                   len(body), "present" if request.headers.get(SIGNATURE_HEADER) else "missing")
         if not cfg.webhook.signing_secret and not cfg.webhook.allow_unsigned:

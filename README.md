@@ -34,6 +34,12 @@ Every sync refreshes the snapshot. Route **`patch_run_started`** to this service
   - `dcim`: devices, interfaces, MAC addresses
   - `ipam`: IP addresses, services
   - `extras`: journal entries, and custom fields (only needed to create `last_patched` automatically)
+- **Update-time custom field (create by hand):** the service records when it last created or changed an object in a custom field named exactly **`patchmon_sync_manager_update_time`**. The service never creates this field, so set it up in NetBox under Customization → Custom Fields:
+  - **Name:** `patchmon_sync_manager_update_time`
+  - **Type:** Date & time
+  - **Object types:** any of Virtualization › Virtual machine, DCIM › Device, Virtualization › Interface, DCIM › Interface, DCIM › MAC address, IPAM › IP address, Virtualization › Virtual disk, IPAM › Service
+
+  It's only set on the object types you assign it to. Objects of other types are still synced, just without the timestamp. Without the field, nothing is stamped and a warning is logged. Changes to the field in NetBox are picked up at the next full sync. The service doesn't put its own text in any object's `description`.
 - **Platforms and service templates:** the ones named in `platform_map` and `service_map` must already exist. The service warns at startup about any that are missing.
 
 ## Running
@@ -132,6 +138,7 @@ When either is set, `/`, `/status`, `/report`, `/log`, `/log/stream` and `/sync`
 | `state_dir` | `state` | Where pending-package snapshots, the last report and stats are saved. Relative to the working directory. |
 | `sync_interval_minutes` | `60` | Minutes between full syncs (decimals allowed). A sync also runs at startup. The old `sync_interval` (seconds) key is rejected. |
 | `last_patched_field` | `last_patched` | Name of the datetime custom field set on patch runs. Created on VMs and devices if missing. |
+| `update_time_field` | `patchmon_sync_manager_update_time` | Datetime custom field set to the time of every create or update this service makes. Create it by hand (see [NetBox requirements](#netbox-requirements)). Empty disables it. |
 
 **`sync`**
 | Option | Default | Description |

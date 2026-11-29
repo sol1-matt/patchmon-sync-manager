@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import pynetbox
@@ -14,6 +15,17 @@ from .stats import Stats
 
 VM_TYPE = "virtualization.virtualmachine"
 DEVICE_TYPE = "dcim.device"
+# Endpoints this tool writes -> NetBox object type (for the update-time custom field).
+ENDPOINT_OBJECT_TYPES = {
+    "virtualization.virtual_machines": VM_TYPE,
+    "dcim.devices": DEVICE_TYPE,
+    "virtualization.interfaces": "virtualization.vminterface",
+    "dcim.interfaces": "dcim.interface",
+    "dcim.mac_addresses": "dcim.macaddress",
+    "ipam.ip_addresses": "ipam.ipaddress",
+    "virtualization.virtual_disks": "virtualization.virtualdisk",
+    "ipam.services": "ipam.service",
+}
 
 
 def _log_response(resp: requests.Response, *args, **kwargs) -> None:
@@ -65,6 +77,9 @@ class NetBox:
         self.stats = stats
         self.dry_run = dry_run
         self._version: tuple[int, int] | None = None
+        self.update_time_field = ""                 # set by load_update_time_field()
+        self.update_time_types: set[str] = set()    # object types the field is assigned to
+        self._update_field_outcome: tuple | None = None
 
     # ---------------------------------------------------------------- basics
     @property
@@ -160,6 +175,39 @@ class NetBox:
         entries = self.api.extras.journal_entries.filter(
             assigned_object_type=target.object_type, assigned_object_id=target.obj.id, q=run_id)
         return any(marker in (e.comments or "") for e in entries)
+
+    def load_update_time_field(self, name: str) -> None:
+        """Find the (manually created) update-time custom field and the object types it's assigned to.
+        It is only written on those types: NetBox rejects a write that includes an unassigned custom field.
+        Logs only when the outcome changes, so it can be called at the start of every sync."""
+        problem = None
+        field, types = "", set()
+        if name:
+            cf = self.api.extras.custom_fields.get(name=name)
+            cf_type = getattr(getattr(cf, "type", None), "value", getattr(cf, "type", None))
+            if cf is None:
+                problem = "not found in NetBox - create it by hand (type Date & time, see README)"
+            elif cf_type != "datetime":
+                problem = f"is type {cf_type!r}, not Date & time"
+            else:
+                assigned = set(getattr(cf, "object_types", None) or getattr(cf, "content_types", None) or [])
+                field, types = name, assigned & set(ENDPOINT_OBJECT_TYPES.values())
+        outcome = (field, frozenset(types), problem)
+        if outcome != self._update_field_outcome:
+            self._update_field_outcome = outcome
+            if problem:
+                log.warning("custom field {!r} {} - update times won't be recorded", name, problem)
+            elif field:
+                unassigned = sorted(set(ENDPOINT_OBJECT_TYPES.values()) - types)
+                log.info("custom field {!r} will be set on: {}{}", name, ", ".join(sorted(types)) or "nothing",
+                         f" (not assigned to: {', '.join(unassigned)})" if unassigned else "")
+        self.update_time_field, self.update_time_types = field, types
+
+    def update_time_stamp(self, endpoint: str) -> dict | None:
+        """custom_fields to add to a create/update on this endpoint, or None if the field doesn't apply."""
+        if self.update_time_field and ENDPOINT_OBJECT_TYPES.get(endpoint) in self.update_time_types:
+            return {self.update_time_field: datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        return None
 
     def ensure_last_patched_field(self, name: str) -> None:
         if self.api.extras.custom_fields.get(name=name):

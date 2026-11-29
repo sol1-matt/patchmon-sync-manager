@@ -98,6 +98,9 @@ class Config(BaseModel):
     state_dir: str = "state"
     sync_interval_minutes: float = Field(60, gt=0)  # minutes between full syncs
     last_patched_field: str = "last_patched"
+    # Datetime custom field stamped on every object this tool creates or updates. Create it in NetBox by hand;
+    # it is only written on the object types it is assigned to. Empty disables it.
+    update_time_field: str = "patchmon_sync_manager_update_time"
     sync: SyncToggles = Field(default_factory=SyncToggles)
     virtual_disks: VirtualDiskConfig = Field(default_factory=VirtualDiskConfig)
     interfaces: InterfaceConfig = Field(default_factory=InterfaceConfig)

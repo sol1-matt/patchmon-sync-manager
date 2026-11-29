@@ -187,6 +187,11 @@ class Batch:
         else:
             items = [([op], _resolve(op.payload), _resolve(op.obj_id)) for op in ops]
 
+        # Record when this tool last changed the object (custom field, if set up in NetBox for this type).
+        stamp = self.nb.update_time_stamp(endpoint) if action in ("create", "update") else None
+        if stamp:
+            items = [(o, _merge(p, {"custom_fields": stamp}), oid) for o, p, oid in items]
+
         if self.nb.dry_run:
             for group_ops, _payload, oid in items:
                 for op in group_ops:

@@ -48,6 +48,7 @@ class Syncer:
             started = time.monotonic()
             when = utcnow_iso()
             hosts = self.pm.list_hosts()
+            self.nb.load_update_time_field(self.cfg.update_time_field)  # picks up changes made in NetBox
             log.info("full sync started: {} PatchMon hosts{}", len(hosts),
                      " (dry run)" if self.cfg.sync.dry_run else "")
             counts = {"total": len(hosts), "matched": 0, "unmatched": 0, "name_mismatch": 0, "errors": 0}
