@@ -37,9 +37,11 @@ Every sync refreshes the snapshot. Route **`patch_run_started`** to this service
 - **Update-time custom field (create by hand):** the service records when it last created or changed an object in a custom field named exactly **`patchmon_sync_manager_update_time`**. The service never creates this field, so set it up in NetBox under Customization → Custom Fields:
   - **Name:** `patchmon_sync_manager_update_time`
   - **Type:** Date & time
-  - **Object types:** any of Virtualization › Virtual machine, DCIM › Device, Virtualization › Interface, DCIM › Interface, DCIM › MAC address, IPAM › IP address, Virtualization › Virtual disk, IPAM › Service
+  - **Object types:** all of Virtualization › Virtual machine, DCIM › Device, Virtualization › Interface, DCIM › Interface, DCIM › MAC address, IPAM › IP address, Virtualization › Virtual disk, IPAM › Service
 
-  It's only set on the object types you assign it to. Objects of other types are still synced, just without the timestamp. Without the field, nothing is stamped and a warning is logged. Changes to the field in NetBox are picked up at the next full sync. The service doesn't put its own text in any object's `description`.
+  It's only set on the object types you assign it to. Objects of any type you leave out are still synced, just without the timestamp, and the status page shows the field as **Not configured** (red). Without the field, nothing is stamped and a warning is logged. Changes to the field in NetBox are picked up at the next full sync. The service doesn't put its own text in any object's `description`.
+
+  The status page's NetBox card has a **Custom fields** panel for `last_patched` and this field. It shows whether each one exists, whether it's Date & time, and which object types it is and isn't assigned to. Re-check reads them from NetBox again.
 - **Platforms and service templates:** the ones named in `platform_map` and `service_map` must already exist. The service warns at startup about any that are missing.
 
 ## Running

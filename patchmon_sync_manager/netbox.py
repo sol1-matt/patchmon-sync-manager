@@ -26,6 +26,11 @@ ENDPOINT_OBJECT_TYPES = {
     "virtualization.virtual_disks": "virtualization.virtualdisk",
     "ipam.services": "ipam.service",
 }
+OBJECT_TYPE_LABELS = {
+    VM_TYPE: "Virtual machine", DEVICE_TYPE: "Device", "virtualization.vminterface": "VM interface",
+    "dcim.interface": "Interface", "dcim.macaddress": "MAC address", "ipam.ipaddress": "IP address",
+    "virtualization.virtualdisk": "Virtual disk", "ipam.service": "Service",
+}
 
 
 def _log_response(resp: requests.Response, *args, **kwargs) -> None:
@@ -80,6 +85,7 @@ class NetBox:
         self.update_time_field = ""                 # set by load_update_time_field()
         self.update_time_types: set[str] = set()    # object types the field is assigned to
         self._update_field_outcome: tuple | None = None
+        self.field_reports: dict[str, dict] = {}    # custom field checks, for the status page
 
     # ---------------------------------------------------------------- basics
     @property
@@ -176,31 +182,59 @@ class NetBox:
             assigned_object_type=target.object_type, assigned_object_id=target.obj.id, q=run_id)
         return any(marker in (e.comments or "") for e in entries)
 
+    def inspect_custom_field(self, name: str, wanted: list[str]) -> dict:
+        """Read-only: does the custom field exist, is it datetime, and which of the wanted object types is it
+        assigned to. Used for stamping decisions and the status page."""
+        report = {"name": name, "exists": False, "type": None, "assigned": [], "unassigned": list(wanted)}
+        cf = self.api.extras.custom_fields.get(name=name)
+        if cf is None:
+            return report
+        assigned = set(getattr(cf, "object_types", None) or getattr(cf, "content_types", None) or [])
+        report.update(exists=True, type=getattr(cf.type, "value", cf.type),
+                      assigned=[t for t in wanted if t in assigned],
+                      unassigned=[t for t in wanted if t not in assigned])
+        return report
+
     def load_update_time_field(self, name: str) -> None:
         """Find the (manually created) update-time custom field and the object types it's assigned to.
         It is only written on those types: NetBox rejects a write that includes an unassigned custom field.
-        Logs only when the outcome changes, so it can be called at the start of every sync."""
-        problem = None
-        field, types = "", set()
-        if name:
-            cf = self.api.extras.custom_fields.get(name=name)
-            cf_type = getattr(getattr(cf, "type", None), "value", getattr(cf, "type", None))
-            if cf is None:
-                problem = "not found in NetBox - create it by hand (type Date & time, see README)"
-            elif cf_type != "datetime":
-                problem = f"is type {cf_type!r}, not Date & time"
+        Logs only when the outcome changes, so it can be called at every sync and status check."""
+        wanted = list(ENDPOINT_OBJECT_TYPES.values())
+        if not name:
+            self.update_time_field, self.update_time_types = "", set()
+            self.field_reports["update_time"] = {"name": "", "role": "update time", "status": "error",
+                                                 "summary": "disabled (update_time_field is empty)"}
+            return
+        r = self.inspect_custom_field(name, wanted)
+        r["role"] = "update time"
+        field, types, problem = "", set(), None
+        if not r["exists"]:
+            problem = "not found in NetBox - create it by hand (type Date & time, see README)"
+            r.update(status="error", summary="missing - create it by hand; nothing is stamped")
+        elif r["type"] != "datetime":
+            problem = f"is type {r['type']!r}, not Date & time"
+            r.update(status="error", summary=f"wrong type {r['type']!r} (needs Date & time); nothing is stamped")
+        elif not r["assigned"]:
+            problem = "is not assigned to any object type this tool writes"
+            r.update(status="error", summary="not assigned to any object type this tool writes; nothing is stamped")
+        else:
+            field, types = name, set(r["assigned"])
+            if r["unassigned"]:
+                labels = ", ".join(OBJECT_TYPE_LABELS.get(t, t) for t in r["unassigned"])
+                r.update(status="error", summary=f"not assigned to {labels} - those objects aren't stamped")
             else:
-                assigned = set(getattr(cf, "object_types", None) or getattr(cf, "content_types", None) or [])
-                field, types = name, assigned & set(ENDPOINT_OBJECT_TYPES.values())
+                r.update(status="ok", summary="stamped on create/update")
+        self.field_reports["update_time"] = r
         outcome = (field, frozenset(types), problem)
         if outcome != self._update_field_outcome:
             self._update_field_outcome = outcome
             if problem:
                 log.warning("custom field {!r} {} - update times won't be recorded", name, problem)
-            elif field:
-                unassigned = sorted(set(ENDPOINT_OBJECT_TYPES.values()) - types)
-                log.info("custom field {!r} will be set on: {}{}", name, ", ".join(sorted(types)) or "nothing",
-                         f" (not assigned to: {', '.join(unassigned)})" if unassigned else "")
+            elif r["unassigned"]:
+                log.warning("custom field {!r} is not assigned to {} - those objects won't be stamped "
+                            "(set on: {})", name, ", ".join(r["unassigned"]), ", ".join(sorted(types)))
+            else:
+                log.info("custom field {!r} will be set on all object types this tool writes", name)
         self.update_time_field, self.update_time_types = field, types
 
     def update_time_stamp(self, endpoint: str) -> dict | None:
@@ -209,23 +243,50 @@ class NetBox:
             return {self.update_time_field: datetime.now(timezone.utc).isoformat(timespec="seconds")}
         return None
 
-    def ensure_last_patched_field(self, name: str) -> None:
-        if self.api.extras.custom_fields.get(name=name):
-            return
-        # NetBox 4.0 renamed content_types to object_types.
-        payload: dict[str, Any] = {
-            "name": name,
-            "label": "Last patched",
-            "type": "datetime",
-            "description": "Time of the last successful PatchMon patch run",
-        }
-        if self.version >= (4, 0):
-            payload["object_types"] = [DEVICE_TYPE, VM_TYPE]
+    def check_last_patched_field(self, name: str) -> dict:
+        """Status of the last_patched custom field (needs datetime, on VMs and devices)."""
+        r = self.inspect_custom_field(name, [VM_TYPE, DEVICE_TYPE])
+        r["role"] = "last patched"
+        if not r["exists"]:
+            r.update(status="error", summary="missing - created automatically at startup (not in dry run)")
+        elif r["type"] != "datetime":
+            r.update(status="error", summary=f"wrong type {r['type']!r} (needs Date & time); patch runs can't set it")
+        elif r["unassigned"]:
+            r.update(status="error", summary="not assigned to every object type; patch runs on those will fail to "
+                                            "set it")
         else:
-            payload["content_types"] = [DEVICE_TYPE, VM_TYPE]
-        b = self.batch()
-        b.create("extras.custom_fields", payload, area="custom_field", desc=f"custom field {name} (datetime)")
-        b.flush()
+            r.update(status="ok", summary="set by patch_run_completed webhooks")
+        self.field_reports["last_patched"] = r
+        return r
+
+    def ensure_last_patched_field(self, name: str) -> None:
+        """Create last_patched if it doesn't exist, then record (and log) its status."""
+        if not self.api.extras.custom_fields.get(name=name):
+            # NetBox 4.0 renamed content_types to object_types.
+            payload: dict[str, Any] = {"name": name, "label": "Last patched", "type": "datetime"}
+            types_key = "object_types" if self.version >= (4, 0) else "content_types"
+            payload[types_key] = [DEVICE_TYPE, VM_TYPE]
+            b = self.batch()
+            b.create("extras.custom_fields", payload, area="custom_field", desc=f"custom field {name} (datetime)")
+            b.flush()
+        r = self.check_last_patched_field(name)
+        if r["status"] != "ok":
+            log.warning("custom field {!r}: {}", name, r["summary"])
+
+    def check_custom_fields(self, last_patched: str, update_time: str) -> list[dict]:
+        """Re-read both custom fields from NetBox (status page checks)."""
+        self.check_last_patched_field(last_patched)
+        self.load_update_time_field(update_time)
+        return self.custom_field_status()
+
+    def custom_field_status(self) -> list[dict]:
+        out = []
+        for key in ("last_patched", "update_time"):
+            r = self.field_reports.get(key)
+            if r:
+                out.append({**r, "assigned": [OBJECT_TYPE_LABELS.get(t, t) for t in r.get("assigned", [])],
+                            "unassigned": [OBJECT_TYPE_LABELS.get(t, t) for t in r.get("unassigned", [])]})
+        return out
 
     def refresh(self, target: Target) -> Target:
         ep = self.api.virtualization.virtual_machines if target.kind == "vm" else self.api.dcim.devices

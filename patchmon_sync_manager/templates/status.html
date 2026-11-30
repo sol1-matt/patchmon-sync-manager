@@ -34,6 +34,8 @@
   button { font:inherit; padding:6px 14px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
   a { color:inherit; }
   code { font-size:12px; }
+  .cf { padding:8px 0; border-top:1px solid var(--line); font-size:13px; }
+  .cf .pill { margin-left:6px; }
 </style>
 </head>
 <body>
@@ -57,6 +59,20 @@
     <h2>NetBox</h2>
     {% if c.netbox.ok %}<span class="pill ok">Connected</span>{% else %}<span class="pill bad">Unreachable</span>{% endif %}
     <p class="muted">{% if c.netbox.ok %}Version {{ c.netbox.version }} · {{ c.netbox.latency_ms }} ms{% else %}{{ c.netbox.error }}{% endif %}</p>
+    {% if c.netbox.ok and c.netbox.custom_fields %}
+    <h2 style="margin-top:14px">Custom fields</h2>
+    {% for f in c.netbox.custom_fields %}
+    <div class="cf">
+      <div><code>{{ f.name or '(none)' }}</code>
+        {% if f.status == 'ok' %}<span class="pill ok">OK</span>{% else %}<span class="pill bad">Not configured</span>{% endif %}</div>
+      <div class="muted">{{ f.role | capitalize }}: {{ f.summary }}</div>
+      {% if f.exists %}
+      {% if f.assigned %}<div class="muted">On: {{ f.assigned | join(', ') }}</div>{% endif %}
+      {% if f.unassigned %}<div class="muted">Not on: {{ f.unassigned | join(', ') }}</div>{% endif %}
+      {% endif %}
+    </div>
+    {% endfor %}
+    {% endif %}
   </div>
   <div class="card">
     <h2>PatchMon</h2>

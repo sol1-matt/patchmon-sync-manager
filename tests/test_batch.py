@@ -191,6 +191,7 @@ def test_load_update_time_field():
     def nb_with(cf):
         nb = NetBox.__new__(NetBox)
         nb.update_time_field, nb.update_time_types, nb._update_field_outcome = "", set(), None
+        nb.field_reports = {}
         nb.api = NS(extras=NS(custom_fields=NS(get=lambda name: cf)))
         return nb
 
@@ -209,3 +210,30 @@ def test_load_update_time_field():
     assert list(nb.update_time_stamp("dcim.devices")) == [name]
     assert nb.update_time_stamp("ipam.ip_addresses") is not None
     assert nb.update_time_stamp("dcim.interfaces") is None
+
+
+def test_custom_field_status_for_panel():
+    from patchmon_sync_manager.netbox import NetBox
+    fields = {
+        "last_patched": NS(type=NS(value="datetime"), object_types=["virtualization.virtualmachine"]),
+        "patchmon_sync_manager_update_time": None,
+    }
+    nb = NetBox.__new__(NetBox)
+    nb.update_time_field, nb.update_time_types, nb._update_field_outcome = "", set(), None
+    nb.field_reports = {}
+    nb.api = NS(extras=NS(custom_fields=NS(get=lambda name: fields[name])))
+    lp, ut = nb.check_custom_fields("last_patched", "patchmon_sync_manager_update_time")
+    assert lp["status"] == "error" and lp["assigned"] == ["Virtual machine"] and lp["unassigned"] == ["Device"]
+    assert ut["status"] == "error" and ut["exists"] is False and "missing" in ut["summary"]
+
+    fields["patchmon_sync_manager_update_time"] = NS(type=NS(value="text"), object_types=["dcim.device"])
+    assert nb.check_custom_fields("last_patched", "patchmon_sync_manager_update_time")[1]["status"] == "error"
+    fields["patchmon_sync_manager_update_time"] = NS(type=NS(value="datetime"), object_types=["dcim.device"])
+    ut = nb.check_custom_fields("last_patched", "patchmon_sync_manager_update_time")[1]
+    assert ut["status"] == "error" and ut["assigned"] == ["Device"] and "IP address" in ut["unassigned"]
+    assert "IP address" in ut["summary"]
+    fields["patchmon_sync_manager_update_time"] = NS(type=NS(value="datetime"), object_types=[
+        "virtualization.virtualmachine", "dcim.device", "virtualization.vminterface", "dcim.interface",
+        "dcim.macaddress", "ipam.ipaddress", "virtualization.virtualdisk", "ipam.service"])
+    ut = nb.check_custom_fields("last_patched", "patchmon_sync_manager_update_time")[1]
+    assert ut["status"] == "ok" and ut["unassigned"] == []

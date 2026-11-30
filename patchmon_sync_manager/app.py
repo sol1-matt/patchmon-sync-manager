@@ -59,8 +59,8 @@ async def read_body(request: Request, limit: int) -> bytes:
 class Health:
     """Connectivity checks against NetBox and PatchMon, cached for check_ttl seconds."""
 
-    def __init__(self, nb: NetBox, pm: PatchMonClient, ttl: int):
-        self.nb, self.pm, self.ttl = nb, pm, ttl
+    def __init__(self, nb: NetBox, pm: PatchMonClient, ttl: int, field_names: tuple[str, str]):
+        self.nb, self.pm, self.ttl, self.field_names = nb, pm, ttl, field_names
         self._cache: dict | None = None
         self._at = 0.0
 
@@ -76,7 +76,8 @@ class Health:
         if force or self._cache is None or time.monotonic() - self._at > self.ttl:
             self._cache = {
                 "checked": utcnow_iso(),
-                "netbox": self._check(lambda: {"version": self.nb.status().get("netbox-version")}),
+                "netbox": self._check(lambda: {"version": self.nb.status().get("netbox-version"),
+                                               "custom_fields": self.nb.check_custom_fields(*self.field_names)}),
                 "patchmon": self._check(lambda: {"host_count": len(self.pm.list_hosts())}),
             }
             self._at = time.monotonic()
@@ -90,7 +91,7 @@ def create_app(cfg: Config) -> FastAPI:
     nb = NetBox(cfg.netbox, stats, dry_run=cfg.sync.dry_run)
     syncer = Syncer(cfg, pm, nb, state, stats)
     processor = WebhookProcessor(cfg, pm, nb, state, stats, syncer)
-    health = Health(nb, pm, cfg.status.check_ttl)
+    health = Health(nb, pm, cfg.status.check_ttl, (cfg.last_patched_field, cfg.update_time_field))
 
     async def startup_checks() -> None:
         try:
