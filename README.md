@@ -58,6 +58,7 @@ The service listens on port 8080 by default (change it with `listen.port`).
 ```bash
 docker compose up -d --build
 ```
+State is kept in `./state`, which is mounted at `/app/state`. The container starts as root, gives `./state` to uid 1000, then runs the service as that unprivileged user.
 
 ### Running without Docker
 This needs Python 3.11 or newer.
